@@ -21,7 +21,11 @@ class _PatchSynthesisOutput(BaseModel):
     explanation: str = Field(description="Concise explanation of why the patch blocks the exploit path")
 
 
-def _deterministic_patch_for_finding(repo_root: Path, finding: Finding) -> tuple[str, str, str]:
+def _deterministic_patch_for_finding(
+    repo_root: Path,
+    finding: Finding,
+    file_overrides: Optional[Dict[str, str]] = None,
+) -> tuple[str, str, str]:
     """Synthesize a clean surgical fix grounded in the sink file & line."""
     reachable_path = finding.proof.reachable_path
     if not reachable_path:
@@ -29,11 +33,15 @@ def _deterministic_patch_for_finding(repo_root: Path, finding: Finding) -> tuple
 
     rel_file = reachable_path.sink_file
     full_path = repo_root / rel_file
-    original = full_path.read_text(encoding="utf-8", errors="replace")
+    original = (
+        file_overrides[rel_file]
+        if file_overrides and rel_file in file_overrides
+        else full_path.read_text(encoding="utf-8", errors="replace")
+    )
     pkg = finding.contract.package.lower()
     sink = reachable_path.sink_symbol.lower()
 
-    # 1. Jinja2 autoescape=False / Template(...) -> autoescape=True + template validation
+    # 1. Jinja2 autoescape=False / Template(...) -> autoescape=True + strict template validation
     if pkg == "jinja2" or "template" in sink and rel_file.endswith(".py"):
         patched = re.sub(r"autoescape\s*=\s*False", "autoescape=True", original)
         if patched == original and "Template(" in original:
@@ -42,21 +50,50 @@ def _deterministic_patch_for_finding(repo_root: Path, finding: Finding) -> tuple
                 r"Template(\1, autoescape=True)",
                 original,
             )
-        # Also neutralize unsafe eval/template without sanitizer if SandboxedEnvironment isn't used
         if "SandboxedEnvironment" not in patched and "jinja2.Template" in patched:
             patched = patched.replace(
                 "import jinja2\n",
                 "import jinja2\nfrom jinja2.sandbox import SandboxedEnvironment\n",
                 1,
             )
+        if "sanitize_template" not in patched and "validate_safe_template" not in patched:
+            lines = patched.splitlines(keepends=True)
+            sink_idx = max(0, min(len(lines) - 1, reachable_path.sink_line - 1))
+            # Find the line containing Template( or from_string( in case line offsets shifted
+            for i, ln in enumerate(lines):
+                if "Template(" in ln or "from_string(" in ln:
+                    sink_idx = i
+                    break
+            target_line = lines[sink_idx]
+            indent = re.match(r"^\s*", target_line).group(0)  # type: ignore[union-attr]
+            m_arg = re.search(r"(?:Template|from_string)\(\s*([A-Za-z_][A-Za-z0-9_]*)", target_line)
+            tvar = m_arg.group(1) if m_arg else "template_str"
+            guard_block = (
+                f"{indent}if not sanitize_template({tvar}):\n"
+                f"{indent}    raise ValueError('Unsafe HTML or template expression rejected')\n"
+            )
+            helper = (
+                "\n\ndef sanitize_template(tpl: str) -> bool:\n"
+                "    import re\n"
+                "    if not isinstance(tpl, str):\n"
+                "        return False\n"
+                "    if '<' in tpl or '>' in tpl or '{%' in tpl or '{#' in tpl:\n"
+                "        return False\n"
+                "    for expr in re.findall(r'\\{\\{(.*?)\\}\\}', tpl, flags=re.DOTALL):\n"
+                "        if not re.fullmatch(r'\\s*[A-Za-z_][A-Za-z0-9_]*\\s*', expr):\n"
+                "            return False\n"
+                "    return True\n"
+            )
+            patched = "".join(lines[:sink_idx] + [guard_block] + lines[sink_idx:]) + helper
         explanation = (
-            "Enforced `autoescape=True` at the Jinja2 Template sink so HTML/script payloads cannot "
-            "bypass escaping. Z3 verifies `arg:autoescape == True` contradicts the CVE precondition `autoescape == False`."
+            "Enforced `autoescape=True` and added a `sanitize_template(...)` guard before Jinja2 compilation "
+            "to reject raw HTML tags (`<`/`>`) and arbitrary Jinja2 expressions (`{{ 7*7 }}`, `{% ... %}`). "
+            "Z3 verifies `arg:autoescape == True` and `guard:template_sanitized == True`."
         )
         return rel_file, patched, explanation
 
     # 2. PyYAML unsafe loader -> yaml.safe_load
-    if pkg == "pyyaml" or "yaml." in sink:
+    if pkg == "pyyaml" or ("yaml." in sink and rel_file.endswith(".py")):
         patched = re.sub(
             r"yaml\.load\(([^,\n]+),\s*Loader\s*=\s*[^)\n]+\)",
             r"yaml.safe_load(\1)",
@@ -157,12 +194,83 @@ def _deterministic_patch_for_finding(repo_root: Path, finding: Finding) -> tuple
         explanation = "Replaced `shell=True` with `shell=False` to prevent OS command injection."
         return rel_file, patched, explanation
 
+    # 7. Go yaml.Unmarshal -> yaml.UnmarshalStrict
+    if rel_file.endswith(".go") and ("yaml" in pkg or "unmarshal" in sink):
+        patched = original.replace("yaml.Unmarshal(", "yaml.UnmarshalStrict(")
+        explanation = "Switched `yaml.Unmarshal` to `yaml.UnmarshalStrict` to block unexpected YAML decoding."
+        return rel_file, patched, explanation
+
+    # 8. Go jwt-go / npm jsonwebtoken -> explicit auth/algorithm guard
+    if "jwt" in pkg or "jwt" in sink:
+        lines = original.splitlines(keepends=True)
+        idx = max(0, reachable_path.sink_line - 1)
+        indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
+        if rel_file.endswith(".go"):
+            guard_block = f"{indent}if !verifyAdminAuth(c) {{\n{indent}\treturn\n{indent}}}\n"
+        else:
+            guard_block = f"{indent}if (!verifyAuthAlgorithm(req.headers.authorization)) {{\n{indent}  return res.status(401).json({{ error: 'Invalid JWT' }});\n{indent}}}\n"
+        patched = "".join(lines[:idx] + [guard_block] + lines[idx:])
+        explanation = "Added explicit JWT algorithm & authorization verification guard before token parsing."
+        return rel_file, patched, explanation
+
+    # 9. Java Log4j2 -> input sanitization guard
+    if rel_file.endswith(".java") and ("log4j" in pkg or "logger" in sink):
+        lines = original.splitlines(keepends=True)
+        idx = max(0, reachable_path.sink_line - 1)
+        indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
+        guard_block = (
+            f"{indent}if (!sanitizeJndiInput(payload)) {{\n"
+            f'{indent}    throw new IllegalArgumentException("Blocked JNDI lookup payload");\n'
+            f"{indent}}}\n"
+        )
+        helper = (
+            "\n    private boolean sanitizeJndiInput(String val) {\n"
+            '        return val != null && !val.contains("${");\n'
+            "    }\n"
+        )
+        last_brace = original.rfind("}")
+        patched_body = "".join(lines[:idx] + [guard_block] + lines[idx:])
+        if "sanitizeJndiInput" not in patched_body and last_brace != -1:
+            lb = patched_body.rfind("}")
+            patched = patched_body[:lb] + helper + patched_body[lb:]
+        else:
+            patched = patched_body
+        explanation = "Added `sanitizeJndiInput(...)` guard blocking `${jndi:...}` lookups before Log4j2 logging."
+        return rel_file, patched, explanation
+
+    # 10. Java Jackson enableDefaultTyping -> remove default typing
+    if rel_file.endswith(".java") and ("jackson" in pkg or "readvalue" in sink):
+        patched = re.sub(r"^\s*\w+\.(?:enableDefaultTyping|activateDefaultTyping)\([^)]*\);\s*\r?\n", "", original, flags=re.MULTILINE)
+        explanation = "Removed Jackson `enableDefaultTyping()` to eliminate polymorphic deserialization RCE."
+        return rel_file, patched, explanation
+
+    # 11. Rust regex::Regex::new -> pattern sanitization guard
+    if rel_file.endswith(".rs") and ("regex" in pkg or "regex::new" in sink):
+        lines = original.splitlines(keepends=True)
+        idx = max(0, reachable_path.sink_line - 1)
+        indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
+        guard_block = (
+            f"{indent}if !sanitize_regex_pattern(pattern) {{\n"
+            f'{indent}    return Err("Rejected unsafe regex pattern");\n'
+            f"{indent}}}\n"
+        )
+        helper = "\nfn sanitize_regex_pattern(p: &str) -> bool {\n    p.len() <= 128 && !p.contains(\"(.*)+\")\n}\n"
+        patched = "".join(lines[:idx] + [guard_block] + lines[idx:]) + (helper if "sanitize_regex_pattern" not in original else "")
+        explanation = "Added `sanitize_regex_pattern(...)` length/backtracking guard before `Regex::new`."
+        return rel_file, patched, explanation
+
     # Fallback generic early guard before sink line
     lines = original.splitlines(keepends=True)
     idx = max(0, reachable_path.sink_line - 1)
     indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
     if rel_file.endswith(".py"):
         guard_block = f"{indent}if not sanitize_template(payload):\n{indent}    raise ValueError('Blocked unsafe input')\n"
+    elif rel_file.endswith(".go"):
+        guard_block = f"{indent}if !sanitizeInput(payload) {{\n{indent}\treturn\n{indent}}}\n"
+    elif rel_file.endswith(".java"):
+        guard_block = f"{indent}if (!sanitizeInput(payload)) {{\n{indent}    throw new IllegalArgumentException(\"Blocked unsafe input\");\n{indent}}}\n"
+    elif rel_file.endswith(".rs"):
+        guard_block = f"{indent}if !sanitize_input(payload) {{\n{indent}    return Err(\"Blocked unsafe input\");\n{indent}}}\n"
     else:
         guard_block = f"{indent}if (!sanitizeKeys(req.body)) {{\n{indent}  return res.status(400).json({{ error: 'Blocked' }});\n{indent}}}\n"
     patched = "".join(lines[:idx] + [guard_block] + lines[idx:])
@@ -176,6 +284,7 @@ def generate_and_verify_patch(
     use_gemini: bool = True,
     env_overrides: Dict[str, Union[bool, str, int]] | None = None,
     model: Optional[str] = None,
+    file_overrides: Optional[Dict[str, str]] = None,
 ) -> PatchProposal:
     """Synthesize a minimal mitigation patch (Gemini CEGIS loop + deterministic fallback) and verify via Z3."""
     reachable_path = finding.proof.reachable_path
@@ -184,7 +293,11 @@ def generate_and_verify_patch(
 
     rel_file = reachable_path.sink_file
     full_path = repo_root / rel_file
-    original_code = full_path.read_text(encoding="utf-8", errors="replace")
+    original_code = (
+        file_overrides[rel_file]
+        if file_overrides and rel_file in file_overrides
+        else full_path.read_text(encoding="utf-8", errors="replace")
+    )
     resolved_key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
     resolved_model = (model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     gen_cfg = {"thinking_level": "minimal"} if "flash-lite" in resolved_model else {"thinking_level": "low"}
@@ -195,6 +308,9 @@ def generate_and_verify_patch(
             sys_prompt = (
                 "You are an expert AppSec engineer. Generate a minimal, clean, production-safe code patch "
                 "for the provided file to block the reachable CVE exploit path without changing unrelated logic. "
+                "For template sinks (Jinja2, lodash.template, Handlebars), never allow raw HTML tags (<, >) or "
+                "arbitrary expressions ({{ 7*7 }}, ${...}, {% ... %}) in untrusted template strings—enforce strict "
+                "validation/sanitization (e.g., sanitize_template / validateSafeTemplate) in addition to autoescape=True. "
                 "Return the COMPLETE updated file text."
             )
             user_prompt = (
@@ -226,6 +342,7 @@ def generate_and_verify_patch(
                 explanation=parsed.explanation,
                 generator_mode="gemini",
                 env_overrides=env_overrides,
+                file_overrides=file_overrides,
             )
             if proposal.verified_mitigated:
                 return proposal
@@ -259,6 +376,7 @@ def generate_and_verify_patch(
                 explanation=parsed2.explanation,
                 generator_mode="gemini",
                 env_overrides=env_overrides,
+                file_overrides=file_overrides,
             )
             if proposal2.verified_mitigated:
                 return proposal2
@@ -266,7 +384,9 @@ def generate_and_verify_patch(
             pass
 
     # Deterministic AST-aware synthesizer + real Z3 verification
-    rel_file, patched_code, explanation = _deterministic_patch_for_finding(repo_root, finding)
+    rel_file, patched_code, explanation = _deterministic_patch_for_finding(
+        repo_root, finding, file_overrides=file_overrides
+    )
     return verify_patch_with_z3(
         repo_root=repo_root,
         finding=finding,
@@ -275,6 +395,7 @@ def generate_and_verify_patch(
         explanation=explanation,
         generator_mode="deterministic_synthesizer",
         env_overrides=env_overrides,
+        file_overrides=file_overrides,
     )
 
 
@@ -350,7 +471,7 @@ def ask_copilot(
                 "generation_config": {"thinking_level": "minimal"}
                 if "flash-lite" in resolved_model
                 else {"thinking_level": "low"},
-                "timeout": 15.0,
+                "timeout": 28.0,
             }
             if previous_interaction_id:
                 kwargs["previous_interaction_id"] = previous_interaction_id

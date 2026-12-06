@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+import re
+from typing import Dict, List, Optional, Tuple
 import httpx
 
 from triagegraph.models import DependencyItem
@@ -203,7 +204,253 @@ CURATED_ADVISORIES: Dict[str, List[RawAdvisory]] = {
             ),
         ),
     ],
+    "express": [
+        RawAdvisory(
+            cve_id="CVE-2024-29041",
+            package="express",
+            ecosystem="npm",
+            affected_versions="<4.19.2",
+            severity="MEDIUM",
+            cvss_score=6.1,
+            cwe_id="CWE-601",
+            title="Express.js Open Redirect via res.redirect() on Untrusted URL",
+            advisory_text=(
+                "Express before 4.19.2 allows open redirect and phishing pivots when untrusted user "
+                "URLs are passed to res.redirect or res.location without origin allowlist validation."
+            ),
+        ),
+    ],
+    "jsonwebtoken": [
+        RawAdvisory(
+            cve_id="CVE-2022-23529",
+            package="jsonwebtoken",
+            ecosystem="npm",
+            affected_versions="<9.0.0",
+            severity="HIGH",
+            cvss_score=7.6,
+            cwe_id="CWE-347",
+            title="jsonwebtoken Arbitrary Code Execution / Key Confusion in jwt.verify",
+            advisory_text=(
+                "jsonwebtoken before 9.0.0 allows signature bypass or malicious secretOrPublicKey "
+                "object execution when jwt.verify is invoked on untrusted tokens without algorithm allowlisting."
+            ),
+        ),
+    ],
+    "aiohttp": [
+        RawAdvisory(
+            cve_id="CVE-2024-23334",
+            package="aiohttp",
+            ecosystem="PyPI",
+            affected_versions="<3.9.2",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-22",
+            title="aiohttp Directory / Path Traversal via Static Routes (follow_symlinks=True)",
+            advisory_text=(
+                "aiohttp before 3.9.2 allows arbitrary file read via path traversal when router.add_static "
+                "is configured with follow_symlinks=True without path sanitization."
+            ),
+        ),
+    ],
+    "sqlparse": [
+        RawAdvisory(
+            cve_id="CVE-2024-4340",
+            package="sqlparse",
+            ecosystem="PyPI",
+            affected_versions="<0.5.0",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-674",
+            title="sqlparse Unbounded Recursion Denial of Service via sqlparse.parse",
+            advisory_text=(
+                "sqlparse before 0.5.0 allows Denial of Service via RecursionError when deeply nested "
+                "untrusted SQL strings are passed into sqlparse.parse or sqlparse.format."
+            ),
+        ),
+    ],
+    # --- Go (Go modules) ---
+    "gopkg.in/yaml.v2": [
+        RawAdvisory(
+            cve_id="CVE-2022-28948",
+            package="gopkg.in/yaml.v2",
+            ecosystem="Go",
+            affected_versions="<2.4.1",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-502",
+            title="Go yaml.v2 Unhandled Panic / Unsafe Deserialization in yaml.Unmarshal",
+            advisory_text=(
+                "gopkg.in/yaml.v2 allows panic/DoS and unsafe parsing when untrusted YAML payloads "
+                "are decoded via yaml.Unmarshal without input validation or yaml.UnmarshalStrict."
+            ),
+        ),
+    ],
+    "github.com/dgrijalva/jwt-go": [
+        RawAdvisory(
+            cve_id="CVE-2020-26160",
+            package="github.com/dgrijalva/jwt-go",
+            ecosystem="Go",
+            affected_versions="<=3.2.0",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-347",
+            title="dgrijalva/jwt-go Audience Validation Bypass in jwt.ParseWithClaims",
+            advisory_text=(
+                "github.com/dgrijalva/jwt-go <= 3.2.0 allows attackers to bypass audience verification "
+                "when jwt.Parse or jwt.ParseWithClaims processes untrusted tokens without explicit claim/auth verification."
+            ),
+        ),
+    ],
+    "github.com/gin-gonic/gin": [
+        RawAdvisory(
+            cve_id="CVE-2023-29401",
+            package="github.com/gin-gonic/gin",
+            ecosystem="Go",
+            affected_versions="<1.9.1",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-79",
+            title="Gin Framework Unsafe HTML / Header Injection via c.HTML / template.HTML",
+            advisory_text=(
+                "Gin before 1.9.1 can expose XSS or filename injection when untrusted user data reaches "
+                "c.HTML or template.HTML without sanitization."
+            ),
+        ),
+    ],
+    # --- Java (Maven) ---
+    "org.apache.logging.log4j:log4j-core": [
+        RawAdvisory(
+            cve_id="CVE-2021-44228",
+            package="org.apache.logging.log4j:log4j-core",
+            ecosystem="Maven",
+            affected_versions="<2.15.0",
+            severity="CRITICAL",
+            cvss_score=10.0,
+            cwe_id="CWE-917",
+            title="Apache Log4j2 (Log4Shell) Remote Code Execution via JNDI Lookup Injection",
+            advisory_text=(
+                "Log4j2 before 2.15.0 allows unauthenticated Remote Code Execution when untrusted user "
+                "input containing ${jndi:...} expressions reaches logger.info or logger.error while "
+                "LOG4J_FORMAT_MSG_NO_LOOKUPS is not enabled."
+            ),
+        ),
+    ],
+    "com.fasterxml.jackson.core:jackson-databind": [
+        RawAdvisory(
+            cve_id="CVE-2019-12384",
+            package="com.fasterxml.jackson.core:jackson-databind",
+            ecosystem="Maven",
+            affected_versions="<2.12.6",
+            severity="CRITICAL",
+            cvss_score=9.8,
+            cwe_id="CWE-502",
+            title="Jackson-databind Polymorphic Deserialization RCE via enableDefaultTyping",
+            advisory_text=(
+                "Jackson-databind before 2.12.6 allows arbitrary code execution when untrusted JSON "
+                "payloads are deserialized via ObjectMapper.readValue after enableDefaultTyping() is enabled."
+            ),
+        ),
+    ],
+    "org.springframework:spring-webmvc": [
+        RawAdvisory(
+            cve_id="CVE-2022-22965",
+            package="org.springframework:spring-webmvc",
+            ecosystem="Maven",
+            affected_versions="<5.3.18",
+            severity="CRITICAL",
+            cvss_score=9.8,
+            cwe_id="CWE-94",
+            title="Spring Framework (Spring4Shell) ClassLoader RCE via DataBinder",
+            advisory_text=(
+                "Spring WebMVC before 5.3.18 allows Remote Code Execution via parameter binding to "
+                "ClassLoader properties in @RequestMapping/@PostMapping handlers unless WebDataBinder.setDisallowedFields is enforced."
+            ),
+        ),
+    ],
+    # --- Rust (crates.io) ---
+    "regex": [
+        RawAdvisory(
+            cve_id="CVE-2022-24713",
+            package="regex",
+            ecosystem="crates.io",
+            affected_versions="<1.5.5",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-1333",
+            title="Rust regex Crate Denial of Service (ReDoS) via Untrusted Regex::new",
+            advisory_text=(
+                "Rust regex crate before 1.5.5 allows exponential CPU consumption / Denial of Service "
+                "when untrusted pattern strings are compiled via Regex::new or RegexSet::new without size limits."
+            ),
+        ),
+    ],
+    "hyper": [
+        RawAdvisory(
+            cve_id="CVE-2023-26964",
+            package="hyper",
+            ecosystem="crates.io",
+            affected_versions="<0.14.25",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-444",
+            title="Rust hyper HTTP/1 Request Smuggling / Unbounded Header Parsing",
+            advisory_text=(
+                "hyper before 0.14.25 can allow HTTP request smuggling or excessive memory allocation "
+                "when hyper::Server serves untrusted HTTP/1 traffic without strict header bounds."
+            ),
+        ),
+    ],
+    "sqlx": [
+        RawAdvisory(
+            cve_id="CVE-2024-32650",
+            package="sqlx",
+            ecosystem="crates.io",
+            affected_versions="<0.8.1",
+            severity="HIGH",
+            cvss_score=7.5,
+            cwe_id="CWE-89",
+            title="Rust sqlx SQL Injection / Binary Protocol Truncation on Raw Queries",
+            advisory_text=(
+                "sqlx before 0.8.1 risks SQL injection or binary protocol truncation when untrusted "
+                "input is formatted into sqlx::query without parameterized bindings."
+            ),
+        ),
+    ],
 }
+
+
+def _parse_ver_tuple(ver: str) -> Optional[Tuple[int, ...]]:
+    nums = re.findall(r"\d+", ver or "")
+    if not nums:
+        return None
+    return tuple(int(n) for n in nums[:4])
+
+
+def _version_is_affected(installed: str, affected_spec: str) -> bool:
+    if not installed or installed == "*" or not affected_spec or affected_spec == "*":
+        return True
+    inst_t = _parse_ver_tuple(installed)
+    if inst_t is None:
+        return True
+    m = re.match(r"^(<=|<|>=|>|==)\s*([0-9][0-9A-Za-z.\-_]*)$", affected_spec.strip())
+    if not m:
+        return True
+    op, bound_str = m.groups()
+    bound_t = _parse_ver_tuple(bound_str)
+    if bound_t is None:
+        return True
+    width = max(len(inst_t), len(bound_t))
+    a = inst_t + (0,) * (width - len(inst_t))
+    b = bound_t + (0,) * (width - len(bound_t))
+    if op == "<":
+        return a < b
+    if op == "<=":
+        return a <= b
+    if op == ">":
+        return a > b
+    if op == ">=":
+        return a >= b
+    return a == b
 
 
 def _fetch_live_osv_advisories(deps: List[DependencyItem]) -> List[RawAdvisory]:
@@ -262,6 +509,10 @@ def lookup_advisories_for_dependencies(
     for dep in deps:
         pkg_key = dep.package.lower()
         for adv in CURATED_ADVISORIES.get(pkg_key, []):
+            if adv.ecosystem != dep.ecosystem:
+                continue
+            if not _version_is_affected(dep.version, adv.affected_versions):
+                continue
             key = (pkg_key, adv.cve_id)
             if key not in seen_cves:
                 seen_cves.add(key)

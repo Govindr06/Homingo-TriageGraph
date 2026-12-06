@@ -10,6 +10,7 @@ interface ExportModalProps {
 }
 
 const FORMATS = [
+  { id: "remediation-json", label: "Fix Plan JSON", ext: "triagegraph-remediation.json" },
   { id: "openvex", label: "OpenVEX v0.2.0", ext: "triagegraph.vex.json" },
   { id: "sarif", label: "SARIF 2.1.0", ext: "triagegraph.sarif" },
   { id: "markdown", label: "PR Audit Markdown", ext: "triagegraph-report.md" },

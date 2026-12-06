@@ -5,8 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 from typing import Dict, List, Optional, Tuple, Union
+from urllib.parse import urlparse
 import uuid
 
 from triagegraph.advisory.compiler import compile_advisories_batch
@@ -23,9 +26,41 @@ from triagegraph.models import (
     GraphNodeDTO,
     ScanMetrics,
     ScanResult,
+    ThreatLevel,
     Verdict,
 )
 from triagegraph.prover.z3_engine import prove_vulnerability_reachability
+
+
+def _compute_effective_threat(verdict: Verdict, severity: str) -> ThreatLevel:
+    if verdict == "REACHABLE":
+        return severity  # type: ignore[return-value]
+    if verdict == "MITIGATED":
+        return "LOW" if severity in {"CRITICAL", "HIGH", "MEDIUM"} else "NONE"
+    return "NONE"
+
+
+def _compute_repo_threat(findings: List[Finding]) -> Tuple[ThreatLevel, float]:
+    reachable = [f for f in findings if f.verdict == "REACHABLE"]
+    mitigated = [f for f in findings if f.verdict == "MITIGATED"]
+    if not reachable:
+        residual = min(15.0, round(len(mitigated) * 2.5, 1))
+        return ("LOW" if mitigated else "NONE"), residual
+
+    max_cvss = max(f.contract.cvss_score for f in reachable)
+    extra = sum(f.contract.cvss_score * 1.2 for f in reachable[1:])
+    score = min(100.0, round(max_cvss * 8.5 + extra, 1))
+
+    sevs = {f.contract.severity for f in reachable}
+    if "CRITICAL" in sevs or score >= 85.0:
+        level: ThreatLevel = "CRITICAL"
+    elif "HIGH" in sevs or score >= 60.0:
+        level = "HIGH"
+    elif "MEDIUM" in sevs or score >= 35.0:
+        level = "MEDIUM"
+    else:
+        level = "LOW"
+    return level, score
 
 
 def _build_impact_summary(verdict: Verdict, package: str, proof_reasons: List[str], reachable_path: Optional[CallPath]) -> str:
@@ -179,6 +214,7 @@ def _run_pipeline(
                 contract=contract,
                 installed_version=dep.version,
                 verdict=proof.verdict,
+                effective_threat=_compute_effective_threat(proof.verdict, contract.severity),
                 proof=proof,
                 all_paths=paths,
                 impact_summary=_build_impact_summary(
@@ -202,6 +238,7 @@ def _run_pipeline(
     noise_reduction_pct = round((non_reachable / total) * 100.0, 1) if total > 0 else 0.0
     # Conservative industry benchmark: ~2.5 engineering hours per manual CVE triage + PR verification
     estimated_hours_saved = round(non_reachable * 2.5, 1)
+    threat_level, risk_score = _compute_repo_threat(findings)
 
     graph_nodes, graph_edges = _project_visual_graph(callgraph, findings)
     metrics = ScanMetrics(
@@ -215,6 +252,8 @@ def _run_pipeline(
         total_functions=len(callgraph.functions),
         total_entrypoints=sum(1 for e in callgraph.entrypoints if e.is_production),
         total_call_edges=len(callgraph.edges),
+        threat_level=threat_level,
+        risk_score=risk_score,
     )
 
     return ScanResult(
@@ -274,16 +313,43 @@ def scan_custom_snippet(
     code_file.parent.mkdir(parents=True, exist_ok=True)
     code_file.write_text(req.code, encoding="utf-8")
 
-    ecosystem = "PyPI" if req.language == "python" else "npm"
+    lang_eco = {
+        "python": "PyPI",
+        "typescript": "npm",
+        "javascript": "npm",
+        "go": "Go",
+        "java": "Maven",
+        "rust": "crates.io",
+    }
+    ecosystem = lang_eco.get(req.language, "PyPI")
     if ecosystem == "PyPI":
         (workspace_dir / "requirements.txt").write_text(f"{req.package}=={req.version}\n", encoding="utf-8")
         manifest_path = "requirements.txt"
-    else:
+    elif ecosystem == "npm":
         (workspace_dir / "package.json").write_text(
             json.dumps({"name": req.project_name, "dependencies": {req.package: req.version}}, indent=2),
             encoding="utf-8",
         )
         manifest_path = "package.json"
+    elif ecosystem == "Go":
+        (workspace_dir / "go.mod").write_text(
+            f"module custom/service\n\ngo 1.22\n\nrequire {req.package} v{req.version.lstrip('v')}\n",
+            encoding="utf-8",
+        )
+        manifest_path = "go.mod"
+    elif ecosystem == "crates.io":
+        (workspace_dir / "Cargo.toml").write_text(
+            f'[package]\nname = "custom-crate"\nversion = "0.1.0"\n\n[dependencies]\n{req.package} = "{req.version}"\n',
+            encoding="utf-8",
+        )
+        manifest_path = "Cargo.toml"
+    else:
+        gid, aid = req.package.split(":", 1) if ":" in req.package else ("com.acme", req.package)
+        (workspace_dir / "pom.xml").write_text(
+            f"<project><modelVersion>4.0.0</modelVersion><dependencies><dependency><groupId>{gid}</groupId><artifactId>{aid}</artifactId><version>{req.version}</version></dependency></dependencies></project>\n",
+            encoding="utf-8",
+        )
+        manifest_path = "pom.xml"
 
     if req.env_text.strip():
         (workspace_dir / "prod.env").write_text(req.env_text, encoding="utf-8")
@@ -315,6 +381,50 @@ def scan_custom_snippet(
         env_overrides=env_overrides,
         api_key=api_key,
         use_gemini=req.use_gemini,
+        gemini_model=gemini_model,
+    )
+    return result, workspace_dir
+
+
+def scan_public_git_repo(
+    repo_url: str,
+    workspace_dir: Path,
+    branch: Optional[str] = None,
+    api_key: Optional[str] = None,
+    use_gemini: bool = True,
+    enable_live_osv: bool = True,
+    gemini_model: Optional[str] = None,
+) -> Tuple[ScanResult, Path]:
+    """Shallow-clone a public HTTPS/HTTP Git repository into workspace_dir and run AST + Z3 scan."""
+    clean_url = repo_url.strip()
+    parsed = urlparse(clean_url)
+    if parsed.scheme not in {"https", "http"} or not parsed.netloc or clean_url.startswith("-"):
+        raise ValueError("Only public http:// or https:// Git repository URLs are supported.")
+    if branch and (branch.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._/\-]+", branch)):
+        raise ValueError("Invalid branch name.")
+
+    if workspace_dir.exists():
+        import shutil
+        shutil.rmtree(workspace_dir, ignore_errors=True)
+    workspace_dir.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = ["git", "clone", "--depth", "1"]
+    if branch:
+        cmd.extend(["--branch", branch])
+    cmd.extend(["--", clean_url, str(workspace_dir)])
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, check=False)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "git clone failed").strip()
+        raise RuntimeError(f"Failed to clone public repository: {err[:300]}")
+
+    repo_name = Path(parsed.path.rstrip("/").removesuffix(".git")).name or parsed.netloc
+    result = scan_repository(
+        repo_path=workspace_dir,
+        target_name=repo_name,
+        api_key=api_key,
+        use_gemini=use_gemini,
+        enable_live_osv=enable_live_osv,
         gemini_model=gemini_model,
     )
     return result, workspace_dir

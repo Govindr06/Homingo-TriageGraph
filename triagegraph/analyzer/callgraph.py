@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from triagegraph.analyzer.js_ast import analyze_js_ts_files
+from triagegraph.analyzer.polyglot_ast import analyze_go_file, analyze_java_file, analyze_rust_file
 from triagegraph.analyzer.python_ast import PythonFileAnalysis, analyze_python_file
 from triagegraph.models import CallEdge, CallPath, ConstraintPredicate, Entrypoint, FunctionNode
 
@@ -20,6 +21,7 @@ SKIP_DIRS = {
     ".pytest_cache",
     "dist",
     "build",
+    "target",
     ".mypy_cache",
 }
 
@@ -49,6 +51,12 @@ class RepoCallGraph:
             allowed_langs = {"python"}
         elif ecosystem == "npm":
             allowed_langs = {"typescript", "javascript"}
+        elif ecosystem == "Go":
+            allowed_langs = {"go"}
+        elif ecosystem == "Maven":
+            allowed_langs = {"java"}
+        elif ecosystem == "crates.io":
+            allowed_langs = {"rust"}
 
         paths: List[CallPath] = []
 
@@ -131,9 +139,12 @@ class RepoCallGraph:
                 visited.remove(edge.callee_id)
 
 
-def _iter_source_files(repo_root: Path) -> Tuple[List[Path], List[Path]]:
+def _iter_source_files(repo_root: Path) -> Tuple[List[Path], List[Path], List[Path], List[Path], List[Path]]:
     py_files: List[Path] = []
     js_files: List[Path] = []
+    go_files: List[Path] = []
+    java_files: List[Path] = []
+    rust_files: List[Path] = []
     for path in sorted(repo_root.rglob("*")):
         if not path.is_file():
             continue
@@ -144,7 +155,13 @@ def _iter_source_files(repo_root: Path) -> Tuple[List[Path], List[Path]]:
             py_files.append(path)
         elif suf in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}:
             js_files.append(path)
-    return py_files, js_files
+        elif suf == ".go":
+            go_files.append(path)
+        elif suf == ".java":
+            java_files.append(path)
+        elif suf == ".rs":
+            rust_files.append(path)
+    return py_files, js_files, go_files, java_files, rust_files
 
 
 def _resolve_internal_callees(
@@ -203,8 +220,8 @@ def _resolve_internal_callees(
 
 
 def build_call_graph(repo_root: Path) -> RepoCallGraph:
-    """Parse all Python & JS/TS files under repo_root into a unified RepoCallGraph."""
-    py_files, js_files = _iter_source_files(repo_root)
+    """Parse Python, JS/TS, Go, Java, and Rust files under repo_root into a unified RepoCallGraph."""
+    py_files, js_files, go_files, java_files, rust_files = _iter_source_files(repo_root)
     analyses: List[PythonFileAnalysis] = []
 
     languages: List[str] = []
@@ -219,6 +236,21 @@ def build_call_graph(repo_root: Path) -> RepoCallGraph:
         if any(f.suffix.lower() in {".js", ".jsx", ".mjs", ".cjs"} for f in js_files):
             languages.append("javascript")
         analyses.extend(analyze_js_ts_files(js_files, repo_root))
+
+    if go_files:
+        languages.append("go")
+        for gf in go_files:
+            analyses.append(analyze_go_file(gf, repo_root))
+
+    if java_files:
+        languages.append("java")
+        for jf in java_files:
+            analyses.append(analyze_java_file(jf, repo_root))
+
+    if rust_files:
+        languages.append("rust")
+        for rf in rust_files:
+            analyses.append(analyze_rust_file(rf, repo_root))
 
     graph = RepoCallGraph(repo_root=repo_root, languages=sorted(set(languages)))
     for analysis in analyses:

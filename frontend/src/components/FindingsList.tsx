@@ -15,27 +15,28 @@ const VERDICT_META: Record<
   { label: string; badge: string; icon: React.ReactNode }
 > = {
   REACHABLE: {
-    label: "EXPLOITABLE · SAT",
+    label: "REACHABLE · SAT",
     badge: "bg-rose-500/15 text-rose-300 border-rose-500/40",
     icon: <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />,
   },
   MITIGATED: {
-    label: "BLOCKED · UNSAT",
+    label: "MITIGATED · UNSAT",
     badge: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
     icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
   },
   UNREACHABLE: {
-    label: "DEAD CODE · SAFE",
+    label: "UNREACHABLE",
     badge: "bg-slate-800 text-slate-300 border-slate-700",
     icon: <ShieldOff className="h-3.5 w-3.5 text-slate-400" />,
   },
 };
 
 const SEV_STYLE: Record<string, string> = {
-  CRITICAL: "text-rose-300 bg-rose-500/10 border-rose-500/30",
-  HIGH: "text-amber-300 bg-amber-500/10 border-amber-500/30",
-  MEDIUM: "text-sky-300 bg-sky-500/10 border-sky-500/30",
-  LOW: "text-slate-300 bg-slate-800 border-slate-700",
+  CRITICAL: "text-rose-200 bg-rose-500/15 border-rose-500/40",
+  HIGH: "text-amber-200 bg-amber-500/15 border-amber-500/40",
+  MEDIUM: "text-sky-200 bg-sky-500/15 border-sky-500/35",
+  LOW: "text-emerald-300 bg-emerald-500/10 border-emerald-500/30",
+  NONE: "text-slate-400 bg-slate-800/80 border-slate-700",
 };
 
 export const FindingsList: React.FC<FindingsListProps> = ({
@@ -61,7 +62,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
   }, [findings, filter, query]);
 
   return (
-    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden h-[calc(100vh-210px)] min-h-[540px]">
+    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden xl:h-[calc(100vh-145px)] min-h-[480px]">
       <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -72,14 +73,15 @@ export const FindingsList: React.FC<FindingsListProps> = ({
           </span>
         </div>
 
-        <div className="relative">
-          <Search className="h-3.5 w-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative">
+          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Filter CVEs by ID, package, or title"
             placeholder="Filter CVE, package, CWE..."
-            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950/70 border border-slate-800 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/60"
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950/70 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-400 focus:border-cyan-500/60"
           />
         </div>
 
@@ -115,6 +117,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
             <button
               key={f.id}
               onClick={() => onSelectFinding(f.id)}
+              aria-pressed={active}
               className={`w-full text-left p-3 rounded-xl border transition cursor-pointer ${
                 active
                   ? "bg-cyan-500/10 border-cyan-500/50 shadow-md shadow-cyan-950/40"
@@ -129,11 +132,14 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                   </span>
                 </div>
                 <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                    SEV_STYLE[f.contract.severity] || SEV_STYLE.MEDIUM
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border tabular-nums ${
+                    SEV_STYLE[f.effective_threat || f.contract.severity] || SEV_STYLE.MEDIUM
                   }`}
+                  title={`Base CVSS ${f.contract.cvss_score} (${f.contract.severity}) -> Effective Threat: ${f.effective_threat}`}
                 >
-                  {f.contract.severity} {f.contract.cvss_score}
+                  {f.verdict === "REACHABLE"
+                    ? `${f.effective_threat} · ${f.contract.cvss_score}`
+                    : `${f.effective_threat} RISK`}
                 </span>
               </div>
 

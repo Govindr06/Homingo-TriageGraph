@@ -83,6 +83,7 @@ export async function simulateEnv(params: {
   targetId: string;
   targetPath?: string;
   envOverrides: Record<string, boolean | string | number>;
+  fileOverrides?: Record<string, string>;
 }): Promise<ScanResult> {
   const res = await fetchWithTimeout("/api/simulate-env", {
     method: "POST",
@@ -91,15 +92,44 @@ export async function simulateEnv(params: {
       target_id: params.targetId,
       target_path: params.targetPath || null,
       env_overrides: params.envOverrides,
+      file_overrides: params.fileOverrides || {},
     }),
   }, 20000);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
+export async function saveFileAndRescan(params: {
+  targetId: string;
+  targetPath?: string;
+  filePath: string;
+  content: string;
+  envOverrides: Record<string, boolean | string | number>;
+  fileOverrides?: Record<string, string>;
+  useGemini?: boolean;
+  apiKey?: string;
+  model?: string;
+}): Promise<ScanResult> {
+  const res = await fetchWithTimeout("/api/files/save", {
+    method: "POST",
+    headers: buildHeaders(params.apiKey, params.model),
+    body: JSON.stringify({
+      target_id: params.targetId,
+      target_path: params.targetPath || null,
+      file_path: params.filePath,
+      content: params.content,
+      env_overrides: params.envOverrides,
+      file_overrides: params.fileOverrides || {},
+      use_gemini: params.useGemini === true,
+    }),
+  }, 25000);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 export async function scanCustomCode(params: {
   project_name: string;
-  language: "python" | "typescript" | "javascript";
+  language: "python" | "typescript" | "javascript" | "go" | "java" | "rust";
   filename: string;
   code: string;
   package: string;
@@ -121,11 +151,34 @@ export async function scanCustomCode(params: {
   return res.json();
 }
 
+export async function scanPublicRepoUrl(params: {
+  repo_url: string;
+  branch?: string;
+  use_gemini?: boolean;
+  enable_live_osv?: boolean;
+  apiKey?: string;
+  model?: string;
+}): Promise<ScanResult> {
+  const { apiKey, model, ...body } = params;
+  const res = await fetchWithTimeout(
+    "/api/scan-repo-url",
+    {
+      method: "POST",
+      headers: buildHeaders(apiKey, model),
+      body: JSON.stringify(body),
+    },
+    50000
+  );
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 export async function generateAndVerifyPatch(params: {
   findingId: string;
   targetId: string;
   targetPath?: string;
   envOverrides: Record<string, boolean | string | number>;
+  fileOverrides?: Record<string, string>;
   useGemini?: boolean;
   apiKey?: string;
   model?: string;
@@ -137,6 +190,7 @@ export async function generateAndVerifyPatch(params: {
       target_id: params.targetId,
       target_path: params.targetPath || null,
       env_overrides: params.envOverrides,
+      file_overrides: params.fileOverrides || {},
       use_gemini: params.useGemini !== false,
     }),
   }, 30000);
@@ -151,6 +205,7 @@ export async function verifyCustomPatch(params: {
   filePath: string;
   patchedCode: string;
   envOverrides: Record<string, boolean | string | number>;
+  fileOverrides?: Record<string, string>;
 }): Promise<PatchProposal> {
   const res = await fetchWithTimeout(
     `/api/findings/${encodeURIComponent(params.findingId)}/verify-custom-patch`,
@@ -163,6 +218,7 @@ export async function verifyCustomPatch(params: {
         file_path: params.filePath,
         patched_code: params.patchedCode,
         env_overrides: params.envOverrides,
+        file_overrides: params.fileOverrides || {},
       }),
     },
     20000
@@ -177,6 +233,7 @@ export async function askSecurityCopilot(params: {
   findingId?: string;
   question: string;
   envOverrides: Record<string, boolean | string | number>;
+  fileOverrides?: Record<string, string>;
   previousInteractionId?: string | null;
   apiKey?: string;
   model?: string;
@@ -190,9 +247,10 @@ export async function askSecurityCopilot(params: {
       finding_id: params.findingId || null,
       question: params.question,
       env_overrides: params.envOverrides,
+      file_overrides: params.fileOverrides || {},
       previous_interaction_id: params.previousInteractionId || null,
     }),
-  }, 22000);
+  }, 30000);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -213,7 +271,7 @@ export async function fetchSourceFile(params: {
 }
 
 export async function fetchExport(params: {
-  fmt: "openvex" | "sarif" | "markdown" | "github-action";
+  fmt: "openvex" | "sarif" | "markdown" | "github-action" | "remediation-json";
   targetId: string;
   targetPath?: string;
 }): Promise<string> {

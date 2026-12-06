@@ -1,6 +1,21 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
 @layer base {
+  html {
+    scroll-padding-top: 64px;
+    font-family: var(--font-sans);
+  }
+
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid #22d3ee;
+    outline-offset: 2px;
+  }
+
   ::-webkit-scrollbar {
     width: 7px;
     height: 7px;
@@ -26,4 +41,16 @@
 .animate-attack-flow {
   stroke-dasharray: 8 6;
   animation: attackFlowDash 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-attack-flow {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

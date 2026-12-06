@@ -16,8 +16,10 @@ PredicateSource = Literal[
     "taint_flow",
     "patch_guard",
 ]
-Language = Literal["python", "typescript", "javascript"]
+Language = Literal["python", "typescript", "javascript", "go", "java", "rust"]
+Ecosystem = Literal["PyPI", "npm", "Go", "Maven", "crates.io"]
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+ThreatLevel = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]
 
 
 class ConstraintPredicate(BaseModel):
@@ -39,7 +41,7 @@ class VulnerabilityContract(BaseModel):
 
     cve_id: str
     package: str
-    ecosystem: Literal["PyPI", "npm"] = "PyPI"
+    ecosystem: Ecosystem = "PyPI"
     affected_versions: str = "*"
     severity: Severity = "HIGH"
     cvss_score: float = 7.5
@@ -59,7 +61,7 @@ class DependencyItem(BaseModel):
 
     package: str
     version: str
-    ecosystem: Literal["PyPI", "npm"]
+    ecosystem: Ecosystem
     manifest_path: str
     dev_only: bool = False
 
@@ -143,6 +145,7 @@ class Finding(BaseModel):
     contract: VulnerabilityContract
     installed_version: Optional[str] = None
     verdict: Verdict
+    effective_threat: ThreatLevel = "NONE"
     proof: Z3ProofResult
     all_paths: List[CallPath] = Field(default_factory=list)
     impact_summary: str
@@ -186,6 +189,8 @@ class ScanMetrics(BaseModel):
     total_functions: int
     total_entrypoints: int
     total_call_edges: int
+    threat_level: ThreatLevel = "NONE"
+    risk_score: float = 0.0
 
 
 class ScanResult(BaseModel):
@@ -239,12 +244,22 @@ class CustomScanRequest(BaseModel):
     use_gemini: bool = True
 
 
+class RepoUrlScanRequest(BaseModel):
+    """Request payload for shallow-cloning and scanning a public Git repository URL."""
+
+    repo_url: str
+    branch: Optional[str] = None
+    use_gemini: bool = True
+    enable_live_osv: bool = False
+
+
 class SimulateEnvRequest(BaseModel):
     """Request payload for What-If production environment flag simulation."""
 
     target_id: str = "finpay_core"
     target_path: Optional[str] = None
     env_overrides: Dict[str, Union[bool, str, int]] = Field(default_factory=dict)
+    file_overrides: Dict[str, str] = Field(default_factory=dict)
 
 
 class CopilotChatRequest(BaseModel):
@@ -255,6 +270,7 @@ class CopilotChatRequest(BaseModel):
     finding_id: Optional[str] = None
     question: str
     env_overrides: Dict[str, Union[bool, str, int]] = Field(default_factory=dict)
+    file_overrides: Dict[str, str] = Field(default_factory=dict)
     previous_interaction_id: Optional[str] = None
 
 

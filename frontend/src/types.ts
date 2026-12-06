@@ -1,4 +1,5 @@
 export type Verdict = "REACHABLE" | "MITIGATED" | "UNREACHABLE";
+export type ThreatLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "NONE";
 
 export interface ConstraintPredicate {
   var: string;
@@ -13,7 +14,7 @@ export interface ConstraintPredicate {
 export interface VulnerabilityContract {
   cve_id: string;
   package: string;
-  ecosystem: "PyPI" | "npm";
+  ecosystem: "PyPI" | "npm" | "Go" | "Maven" | "crates.io";
   affected_versions: string;
   severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
   cvss_score: number;
@@ -80,6 +81,7 @@ export interface Finding {
   contract: VulnerabilityContract;
   installed_version?: string | null;
   verdict: Verdict;
+  effective_threat: ThreatLevel;
   proof: Z3ProofResult;
   all_paths: CallPath[];
   impact_summary: string;
@@ -117,12 +119,14 @@ export interface ScanMetrics {
   total_functions: number;
   total_entrypoints: number;
   total_call_edges: number;
+  threat_level: ThreatLevel;
+  risk_score: number;
 }
 
 export interface DependencyItem {
   package: string;
   version: string;
-  ecosystem: "PyPI" | "npm";
+  ecosystem: "PyPI" | "npm" | "Go" | "Maven" | "crates.io";
   manifest_path: string;
   dev_only: boolean;
 }

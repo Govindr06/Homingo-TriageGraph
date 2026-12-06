@@ -268,6 +268,258 @@ def compile_advisory_deterministic(advisory: RawAdvisory) -> VulnerabilityContra
         guidance = "Upgrade handlebars >= 4.7.7 and disallow untrusted template compilation."
         rationale = "RCE requires compiling untrusted Handlebars templates."
 
+    elif pkg == "express":
+        symbols = ["res.redirect", "res.location", "express.redirect"]
+        preconditions = [
+            ConstraintPredicate(
+                var="guard:ssrf_validated",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing redirect origin allowlist guard",
+            ),
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted URL passed to res.redirect",
+            ),
+        ]
+        guidance = "Upgrade express >= 4.19.2 and validate redirect destinations against an allowlist."
+        rationale = "Open redirect requires untrusted redirect target without origin validation."
+
+    elif pkg in {"jsonwebtoken", "github.com/dgrijalva/jwt-go"}:
+        symbols = ["jwt.verify", "jsonwebtoken.verify", "jwt.Parse", "jwt.ParseWithClaims"]
+        preconditions = [
+            ConstraintPredicate(
+                var="guard:auth_verified",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing explicit JWT algorithm/audience verification guard",
+            ),
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted JWT token/key input",
+            ),
+        ]
+        guidance = "Enforce strict algorithm/audience validation and upgrade JWT library."
+        rationale = "JWT verification flaw is reachable only when tokens are verified without algorithm/claim guards."
+
+    elif pkg == "aiohttp":
+        symbols = ["router.add_static", "app.router.add_static", "web.static"]
+        preconditions = [
+            ConstraintPredicate(
+                var="arg:follow_symlinks",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires follow_symlinks=True on static route",
+            ),
+            ConstraintPredicate(
+                var="guard:input_sanitized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing path traversal guard",
+            ),
+        ]
+        guidance = "Upgrade aiohttp >= 3.9.2 and set follow_symlinks=False."
+        rationale = "Path traversal requires follow_symlinks=True on static file serving."
+
+    elif pkg == "sqlparse":
+        symbols = ["sqlparse.parse", "sqlparse.format"]
+        preconditions = [
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted SQL input reaching sqlparse",
+            ),
+            ConstraintPredicate(
+                var="guard:input_sanitized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing length/depth sanitization guard",
+            ),
+        ]
+        guidance = "Upgrade sqlparse >= 0.5.0 or enforce strict input length & depth validation."
+        rationale = "Recursion DoS triggers when deeply nested untrusted SQL reaches sqlparse.parse."
+
+    elif pkg == "gopkg.in/yaml.v2":
+        symbols = ["yaml.Unmarshal", "yaml.NewDecoder"]
+        preconditions = [
+            ConstraintPredicate(
+                var="arg:loader_unsafe",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires non-strict yaml.Unmarshal decoding",
+            ),
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted YAML bytes",
+            ),
+        ]
+        guidance = "Use yaml.UnmarshalStrict / input size guard or upgrade gopkg.in/yaml.v2 >= v2.4.1 / yaml.v3."
+        rationale = "Unsafe YAML parsing requires untrusted YAML reaching yaml.Unmarshal without validation."
+
+    elif pkg == "github.com/gin-gonic/gin":
+        symbols = ["c.HTML", "template.HTML"]
+        preconditions = [
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted input rendered in Gin HTML template",
+            ),
+            ConstraintPredicate(
+                var="guard:template_sanitized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing HTML/template sanitization guard",
+            ),
+        ]
+        guidance = "Upgrade gin >= v1.9.1 and sanitize untrusted template inputs."
+        rationale = "XSS/injection triggers when untrusted input reaches HTML rendering unsanitized."
+
+    elif pkg == "org.apache.logging.log4j:log4j-core":
+        symbols = ["logger.info", "logger.error", "logger.warn", "logger.debug", "LogManager.getLogger"]
+        preconditions = [
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted input logged by Log4j2",
+            ),
+            ConstraintPredicate(
+                var="guard:input_sanitized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing JNDI / ${} lookup sanitization guard",
+            ),
+            ConstraintPredicate(
+                var="env:LOG4J_FORMAT_MSG_NO_LOOKUPS",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires LOG4J_FORMAT_MSG_NO_LOOKUPS=false in production env",
+            ),
+        ]
+        guidance = "Upgrade log4j-core >= 2.17.1, set LOG4J_FORMAT_MSG_NO_LOOKUPS=true, and sanitize ${jndi:} patterns."
+        rationale = "Log4Shell requires untrusted input reaching logger calls with JNDI lookups enabled."
+
+    elif pkg == "com.fasterxml.jackson.core:jackson-databind":
+        symbols = ["mapper.readValue", "objectMapper.readValue", "ObjectMapper.readValue", "enableDefaultTyping"]
+        preconditions = [
+            ConstraintPredicate(
+                var="arg:default_typing",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires Jackson polymorphic default typing enabled",
+            ),
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted JSON payload",
+            ),
+        ]
+        guidance = "Remove enableDefaultTyping() / activateDefaultTyping and upgrade jackson-databind >= 2.13.4."
+        rationale = "Jackson polymorphic RCE requires default typing enabled when deserializing untrusted JSON."
+
+    elif pkg == "org.springframework:spring-webmvc":
+        symbols = ["WebDataBinder", "DataBinder.bind", "modelAttribute"]
+        preconditions = [
+            ConstraintPredicate(
+                var="guard:input_sanitized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing WebDataBinder.setDisallowedFields guard",
+            ),
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted request parameter binding",
+            ),
+        ]
+        guidance = "Upgrade Spring Framework >= 5.3.18 or configure binder.setDisallowedFields('class.*', 'Class.*')."
+        rationale = "Spring4Shell requires unrestricted POJO data binding on untrusted request inputs."
+
+    elif pkg == "regex":
+        symbols = ["Regex::new", "RegexSet::new", "regex::Regex::new"]
+        preconditions = [
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted regex pattern passed to Regex::new",
+            ),
+            ConstraintPredicate(
+                var="guard:input_sanitized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing pattern length / complexity guard",
+            ),
+        ]
+        guidance = "Upgrade regex crate >= 1.5.5 and validate/limit untrusted regex patterns."
+        rationale = "CVE-2022-24713 ReDoS triggers when untrusted patterns reach Regex::new unsanitized."
+
+    elif pkg == "hyper":
+        symbols = ["hyper::Server", "Server::bind", "hyper::server::conn"]
+        preconditions = [
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted HTTP/1 traffic reaching hyper::Server",
+            )
+        ]
+        guidance = "Upgrade hyper >= 0.14.25 and enforce strict HTTP header size limits."
+        rationale = "HTTP/1 request smuggling affects exposed hyper::Server listeners."
+
+    elif pkg == "sqlx":
+        symbols = ["sqlx::query", "sqlx::raw_sql"]
+        preconditions = [
+            ConstraintPredicate(
+                var="taint:input_untrusted",
+                op="is_true",
+                value=True,
+                source="cve_precondition",
+                label="Requires untrusted input formatted into SQL query",
+            ),
+            ConstraintPredicate(
+                var="guard:sql_parameterized",
+                op="is_false",
+                value=False,
+                source="cve_precondition",
+                label="Requires missing parameterized query binding guard",
+            ),
+        ]
+        guidance = "Upgrade sqlx >= 0.8.1 and use parameterized .bind(...) queries exclusively."
+        rationale = "SQL injection/truncation requires unparameterized untrusted input reaching sqlx queries."
+
     else:
         # Generic advisory prose extractor for arbitrary custom CVEs!
         found_syms = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_\.]*)\b", advisory.advisory_text)
@@ -368,7 +620,7 @@ def compile_advisory_to_contract(
                 "schema": _CompiledContractLLM.model_json_schema(),
             },
             store=False,
-            timeout=18.0,
+            timeout=25.0,
         )
         compiled = _CompiledContractLLM.model_validate_json(interaction.output_text or "{}")
         if not compiled.vulnerable_symbols:
@@ -456,7 +708,7 @@ def compile_advisories_batch(
                     "schema": _BatchCompiledContractsLLM.model_json_schema(),
                 },
                 store=False,
-                timeout=22.0,
+                timeout=35.0,
             )
             batch_out = _BatchCompiledContractsLLM.model_validate_json(interaction.output_text or '{"contracts": []}')
             by_cve = {c.cve_id.upper(): c for c in batch_out.contracts if c.cve_id}

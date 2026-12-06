@@ -207,7 +207,7 @@ def test_every_ui_button_and_api_workflow():
     assert r_custom_ts.status_code == 200
     ts_data = r_custom_ts.json()
     assert ts_data["findings"][0]["verdict"] == "REACHABLE"
-    ts_tid = ts_data["target_path"].split("/")[-1]
+    ts_tid = Path(ts_data["target_path"]).name
     r_custom_patch = client.post(
         f"/api/findings/{ts_data['findings'][0]['id']}/patch",
         json={"target_id": ts_tid, "use_gemini": False},
@@ -280,3 +280,44 @@ def test_cli_all_formats_and_gate_exit_codes(tmp_path):
         rc = cli_main(["scan", str(DEMO_FINPAY), "--format", fmt, "--out", str(out_file), "--no-gemini"])
         assert rc == 0
         assert out_file.is_file() and out_file.stat().st_size > 100
+
+
+def test_save_file_and_file_overrides_persistence(tmp_path):
+    (tmp_path / "requirements.txt").write_text("jinja2==3.1.2\n", encoding="utf-8")
+    vuln_code = (
+        "from fastapi import FastAPI\n"
+        "import jinja2\n"
+        "app = FastAPI()\n"
+        "@app.post('/preview')\n"
+        "def preview(template_str: str):\n"
+        "    return jinja2.Template(template_str, autoescape=False).render()\n"
+    )
+    (tmp_path / "app.py").write_text(vuln_code, encoding="utf-8")
+
+    # 1. Initial scan is REACHABLE
+    r0 = client.get("/api/scan", params={"target_path": str(tmp_path), "use_gemini": "false"})
+    assert r0.status_code == 200
+    assert r0.json()["metrics"]["reachable_count"] == 1
+
+    # 2. Re-verify via /api/simulate-env with unsaved file_overrides preserves updated code
+    fixed_code = vuln_code.replace("autoescape=False", "autoescape=True")
+    r_ov = client.post(
+        "/api/simulate-env",
+        json={"target_path": str(tmp_path), "env_overrides": {}, "file_overrides": {"app.py": fixed_code}},
+    )
+    assert r_ov.status_code == 200
+    assert r_ov.json()["metrics"]["reachable_count"] == 0
+    assert r_ov.json()["findings"][0]["verdict"] == "MITIGATED"
+
+    # 3. Save changes to disk via /api/files/save and verify fresh GET /api/scan sees saved fix
+    r_save = client.post(
+        "/api/files/save",
+        json={"target_path": str(tmp_path), "file_path": "app.py", "content": fixed_code},
+    )
+    assert r_save.status_code == 200
+    assert r_save.json()["metrics"]["reachable_count"] == 0
+    assert "autoescape=True" in (tmp_path / "app.py").read_text(encoding="utf-8")
+
+    r_rescan = client.get("/api/scan", params={"target_path": str(tmp_path), "use_gemini": "false"})
+    assert r_rescan.status_code == 200
+    assert r_rescan.json()["metrics"]["reachable_count"] == 0
