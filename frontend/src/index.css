@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@layer base {
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0b1120;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #1e293b;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+}
+
+@keyframes attackFlowDash {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.animate-attack-flow {
+  stroke-dasharray: 8 6;
+  animation: attackFlowDash 1.1s linear infinite;
+}

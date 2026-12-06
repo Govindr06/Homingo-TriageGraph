@@ -1,0 +1,232 @@
+import React, { useEffect, useState } from "react";
+import { Bot, Send, Sparkles, User } from "lucide-react";
+import { askSecurityCopilot } from "../api";
+import type { Finding } from "../types";
+
+interface Message {
+  role: "user" | "assistant";
+  text: string;
+  mode?: string;
+  cited?: string[];
+}
+
+interface CopilotChatProps {
+  targetId: string;
+  customTargetPath?: string;
+  selectedFinding: Finding | null;
+  envOverrides: Record<string, boolean | string | number>;
+  geminiKey: string;
+  geminiModel: string;
+}
+
+function renderInlineMarkdown(line: string): React.ReactNode[] {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      return (
+        <strong key={i} className="font-semibold text-white">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      return (
+        <code
+          key={i}
+          className="px-1 py-0.5 rounded bg-slate-950 text-cyan-300 font-mono text-[11px] border border-slate-800"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={i}>{tok}</React.Fragment>;
+  });
+}
+
+function FormattedAnswer({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <div className="space-y-1.5">
+      {lines.map((raw, idx) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return <div key={idx} className="h-1" />;
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-1">
+              <span className="text-cyan-400 font-mono mt-0.5">•</span>
+              <span className="flex-1">{renderInlineMarkdown(trimmed.slice(2))}</span>
+            </div>
+          );
+        }
+        return <div key={idx}>{renderInlineMarkdown(raw)}</div>;
+      })}
+    </div>
+  );
+}
+
+export const CopilotChat: React.FC<CopilotChatProps> = ({
+  targetId,
+  customTargetPath,
+  selectedFinding,
+  envOverrides,
+  geminiKey,
+  geminiModel,
+}) => {
+  const [messages, setMessages] = useState<Message[]>([
+    {
+      role: "assistant",
+      text: "I am **TriageGraph Security Copilot**. Ask me why any CVE is **Exploitable (SAT)** or **Blocked (UNSAT)**, or how `prod.env` flags protect your services.",
+      mode: "grounded",
+    },
+  ]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [interactionId, setInteractionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setInteractionId(null);
+  }, [targetId, customTargetPath, geminiKey, geminiModel]);
+
+  const sendQuestion = async (q: string) => {
+    const trimmed = q.trim();
+    if (!trimmed || loading) return;
+    setMessages((prev) => [...prev, { role: "user", text: trimmed }]);
+    setInput("");
+    setLoading(true);
+    try {
+      const res = await askSecurityCopilot({
+        targetId,
+        targetPath: customTargetPath || undefined,
+        findingId: selectedFinding?.id,
+        question: trimmed,
+        envOverrides,
+        previousInteractionId: interactionId,
+        apiKey: geminiKey,
+        model: geminiModel,
+      });
+      if (res.interaction_id) setInteractionId(res.interaction_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          text: res.answer,
+          mode: res.mode,
+          cited: res.cited_nodes,
+        },
+      ]);
+    } catch (e) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          text: e instanceof Error ? e.message : "Failed to query Copilot.",
+        },
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const quickPrompts = [
+    selectedFinding
+      ? `Why is ${selectedFinding.contract.cve_id} ${selectedFinding.verdict}?`
+      : "Summarize critical reachable risks",
+    "Which CVEs are safe to suppress for SOC2?",
+    "What happens if prod env flags drift?",
+  ];
+
+  return (
+    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden h-[calc(100vh-225px)] min-h-[540px]">
+      <div className="px-3.5 py-3 border-b border-slate-800/80 flex items-center justify-between bg-slate-900/40">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-violet-400" />
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+            Proof-Grounded Copilot
+          </h2>
+        </div>
+        <span className="text-[10px] font-mono text-slate-400">
+          {geminiKey ? geminiModel : "Grounded Local"}
+        </span>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {messages.map((m, idx) => (
+          <div
+            key={idx}
+            className={`rounded-xl p-3 text-xs leading-relaxed border ${
+              m.role === "user"
+                ? "bg-cyan-500/10 border-cyan-500/30 text-slate-100 ml-4"
+                : "bg-slate-900/70 border-slate-800 text-slate-200 mr-2"
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1.5 text-[10px] font-mono text-slate-400">
+              <span className="flex items-center gap-1">
+                {m.role === "user" ? (
+                  <User className="h-3 w-3 text-cyan-400" />
+                ) : (
+                  <Bot className="h-3 w-3 text-violet-400" />
+                )}
+                {m.role === "user" ? "Engineer" : "TriageGraph Copilot"}
+              </span>
+              {m.mode && <span>{m.mode}</span>}
+            </div>
+            <FormattedAnswer text={m.text} />
+            {m.cited && m.cited.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {m.cited.map((c) => (
+                  <span
+                    key={c}
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 text-cyan-300 border border-slate-700"
+                  >
+                    {c}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+        {loading && (
+          <div className="text-xs font-mono text-slate-400 px-2">
+            Inspecting Z3 proofs &amp; AST call paths...
+          </div>
+        )}
+      </div>
+
+      <div className="p-2.5 border-t border-slate-800/80 space-y-2 bg-slate-950/60">
+        <div className="flex flex-wrap gap-1.5">
+          {quickPrompts.map((qp) => (
+            <button
+              key={qp}
+              onClick={() => sendQuestion(qp)}
+              className="text-[10px] px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition cursor-pointer text-left"
+            >
+              {qp}
+            </button>
+          ))}
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendQuestion(input);
+          }}
+          className="flex gap-1.5"
+        >
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Ask about any CVE, route, or guard..."
+            className="flex-1 px-3 py-1.5 text-xs bg-slate-900 border border-slate-700 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+          />
+          <button
+            type="submit"
+            disabled={loading || !input.trim()}
+            className="px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition disabled:opacity-50 cursor-pointer"
+          >
+            <Send className="h-3.5 w-3.5" />
+          </button>
+        </form>
+      </div>
+    </aside>
+  );
+};

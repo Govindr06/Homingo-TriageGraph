@@ -1,0 +1,347 @@
+import React, { useState } from "react";
+import { Code2, FolderSearch, Play, X } from "lucide-react";
+import { runScan, scanCustomCode } from "../api";
+import type { ScanResult } from "../types";
+
+interface ScanTargetModalProps {
+  open: boolean;
+  geminiKey: string;
+  geminiModel: string;
+  onClose: () => void;
+  onScanComplete: (result: ScanResult, customPath: string) => void;
+}
+
+const DEFAULT_PY_CODE = `from fastapi import FastAPI, HTTPException
+import yaml
+
+app = FastAPI()
+
+@app.post("/api/v1/import")
+def import_config(payload: str, enable_legacy: bool = False):
+    if not enable_legacy:
+        raise HTTPException(status_code=403, detail="Disabled")
+    return yaml.load(payload, Loader=yaml.FullLoader)
+`;
+
+const DEFAULT_TS_CODE = `import express from "express";
+import _ from "lodash";
+
+const app = express();
+
+app.post("/api/reports/render", (req: any, res: any) => {
+  const fn = _.template(req.body.layout);
+  return res.json({ html: fn(req.body.data) });
+});
+`;
+
+export const ScanTargetModal: React.FC<ScanTargetModalProps> = ({
+  open,
+  geminiKey,
+  geminiModel,
+  onClose,
+  onScanComplete,
+}) => {
+  const [tab, setTab] = useState<"local" | "custom">("custom");
+  const [localPath, setLocalPath] = useState("");
+  const [liveOsv, setLiveOsv] = useState(false);
+
+  const [projectName, setProjectName] = useState("Custom Payment Worker");
+  const [language, setLanguage] = useState<"python" | "typescript">("python");
+  const [filename, setFilename] = useState("service.py");
+  const [pkg, setPkg] = useState("pyyaml");
+  const [version, setVersion] = useState("5.3.1");
+  const [cveId, setCveId] = useState("CVE-2020-14343");
+  const [advisory, setAdvisory] = useState(
+    "PyYAML before 5.4 allows arbitrary code execution via yaml.load with FullLoader when untrusted YAML input is parsed."
+  );
+  const [envText, setEnvText] = useState("ENABLE_LEGACY=false");
+  const [code, setCode] = useState(DEFAULT_PY_CODE);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!open) return null;
+
+  const handleScanLocal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localPath.trim()) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await runScan({
+        targetPath: localPath.trim(),
+        liveOsv,
+        apiKey: geminiKey,
+        model: geminiModel,
+      });
+      onScanComplete(res, localPath.trim());
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to scan local path");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleScanCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await scanCustomCode({
+        project_name: projectName,
+        language,
+        filename,
+        code,
+        package: pkg,
+        version,
+        cve_id: cveId,
+        advisory_text: advisory,
+        env_text: envText,
+        use_gemini: true,
+        apiKey: geminiKey,
+        model: geminiModel,
+      });
+      onScanComplete(res, "");
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Custom scan failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-[#0b1120] border border-slate-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <FolderSearch className="h-4 w-4 text-cyan-400" />
+            <h2 className="text-sm font-semibold text-white">
+              Scan Any Repository or Custom Code + CVE
+            </h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="px-5 pt-3 flex gap-2 border-b border-slate-800">
+          <button
+            onClick={() => setTab("custom")}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 transition cursor-pointer ${
+              tab === "custom"
+                ? "border-cyan-400 text-cyan-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5 inline mr-1.5" />
+            Inline Code + CVE Sandbox
+          </button>
+          <button
+            onClick={() => setTab("local")}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 transition cursor-pointer ${
+              tab === "local"
+                ? "border-cyan-400 text-cyan-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <FolderSearch className="h-3.5 w-3.5 inline mr-1.5" />
+            Local Filesystem Repository
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto">
+          {error && (
+            <div className="mb-4 p-3 rounded-xl bg-rose-950/30 border border-rose-500/40 text-xs text-rose-300">
+              {error}
+            </div>
+          )}
+
+          {tab === "local" ? (
+            <form onSubmit={handleScanLocal} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Absolute Repository Directory Path
+                </label>
+                <input
+                  type="text"
+                  value={localPath}
+                  onChange={(e) => setLocalPath(e.target.value)}
+                  placeholder="/home/user/projects/my-backend-service"
+                  className="w-full px-3 py-2 text-xs font-mono bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={liveOsv}
+                  onChange={(e) => setLiveOsv(e.target.checked)}
+                  className="rounded border-slate-700"
+                />
+                Query live OSV.dev CVE database in addition to built-in rules
+              </label>
+              <button
+                type="submit"
+                disabled={loading || !localPath.trim()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {loading ? "Scanning AST + Solving Z3..." : "Run Formal Scan"}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleScanCustom} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Project Name
+                  </label>
+                  <input
+                    value={projectName}
+                    onChange={(e) => setProjectName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Language
+                  </label>
+                  <select
+                    value={language}
+                    onChange={(e) => {
+                      const next = e.target.value as "python" | "typescript";
+                      setLanguage(next);
+                      if (next === "python") {
+                        setFilename("service.py");
+                        if (code === DEFAULT_TS_CODE) {
+                          setCode(DEFAULT_PY_CODE);
+                          setPkg("pyyaml");
+                          setVersion("5.3.1");
+                          setCveId("CVE-2020-14343");
+                          setAdvisory(
+                            "PyYAML before 5.4 allows arbitrary code execution via yaml.load with FullLoader when untrusted YAML input is parsed."
+                          );
+                          setEnvText("ENABLE_LEGACY=false");
+                        }
+                      } else {
+                        setFilename("server.ts");
+                        if (code === DEFAULT_PY_CODE) {
+                          setCode(DEFAULT_TS_CODE);
+                          setPkg("lodash");
+                          setVersion("4.17.19");
+                          setCveId("CVE-2021-23337");
+                          setAdvisory(
+                            "Lodash versions prior to 4.17.21 are vulnerable to Command Injection via lodash.template when untrusted user input controls the template string."
+                          );
+                          setEnvText("");
+                        }
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  >
+                    <option value="python">Python</option>
+                    <option value="typescript">TypeScript</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    File Name
+                  </label>
+                  <input
+                    value={filename}
+                    onChange={(e) => setFilename(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Package Name
+                  </label>
+                  <input
+                    value={pkg}
+                    onChange={(e) => setPkg(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Version
+                  </label>
+                  <input
+                    value={version}
+                    onChange={(e) => setVersion(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    CVE ID
+                  </label>
+                  <input
+                    value={cveId}
+                    onChange={(e) => setCveId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Unstructured CVE Advisory Prose (Compiled to Z3 Contract)
+                </label>
+                <textarea
+                  rows={2}
+                  value={advisory}
+                  onChange={(e) => setAdvisory(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Production Env Flags (.env format)
+                </label>
+                <input
+                  value={envText}
+                  onChange={(e) => setEnvText(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Source Code
+                </label>
+                <textarea
+                  rows={7}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  spellCheck={false}
+                  className="w-full px-2.5 py-2 text-xs font-mono bg-[#050811] border border-slate-700 rounded-lg text-slate-100"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {loading
+                  ? "Compiling Advisory + Solving Z3..."
+                  : "Analyze Custom Snippet with Z3"}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,48 @@
+name: TriageGraph Formal CVE Reachability Gate
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  triagegraph-z3-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & Node
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install TriageGraph
+        run: pip install -e .
+
+      - name: Run Z3 Formal Reachability Gate & Generate Artifacts
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          triagegraph scan . --format sarif --out triagegraph.sarif
+          triagegraph scan . --format openvex --out triagegraph.vex.json
+          triagegraph scan . --format markdown --out triagegraph-summary.md --fail-on-reachable
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: triagegraph.sarif
+
+      - name: Upload OpenVEX Compliance Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: triagegraph-openvex-attestation
+          path: triagegraph.vex.json

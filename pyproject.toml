@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "triagegraph"
+version = "0.1.0"
+description = "Neuro-Symbolic CVE Reachability, Z3 Formal Proof & Verified Remediation Platform"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "z3-solver>=5.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "google-genai>=2.25.0",
+    "pydantic>=2.10.0",
+    "httpx>=0.28.0",
+    "pyyaml>=6.0.0",
+    "python-multipart>=0.0.12",
+]
+
+[project.scripts]
+triagegraph = "triagegraph.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["triagegraph*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
