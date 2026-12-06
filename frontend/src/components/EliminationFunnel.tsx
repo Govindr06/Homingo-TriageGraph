@@ -32,53 +32,104 @@ export const EliminationFunnel: React.FC<EliminationFunnelProps> = ({
       : 0;
 
   return (
-    <div className="mb-3 rounded-2xl border border-slate-800/90 bg-[#0a1122] shadow-md shadow-black/25 overflow-hidden">
-      <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-mono font-semibold px-2 py-0.5 rounded-md bg-slate-900 text-slate-200 border border-slate-800 tabular-nums">
-            {metrics.total_cves} CVEs
+    <div className="mb-4 rounded-2xl border border-slate-800/90 bg-[#0a1122] shadow-md shadow-black/25 overflow-hidden">
+      <div className="p-3 grid grid-cols-2 lg:grid-cols-5 gap-2.5 items-stretch">
+        <div className="rounded-xl bg-slate-950/75 border border-slate-800/90 px-3.5 py-2.5 flex flex-col justify-between">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+            Manifest CVEs
           </span>
-          <span className="text-slate-600">→</span>
-          <span className="font-mono px-2 py-0.5 rounded-md bg-slate-900/70 text-slate-400 border border-slate-800/80 tabular-nums">
-            {metrics.unreachable_count} Unreachable
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-bold font-mono text-white tabular-nums">
+              {metrics.total_cves}
+            </span>
+            <span className="text-[11px] text-slate-400">Flagged by SCA</span>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-slate-950/75 border border-slate-800/90 px-3.5 py-2.5 flex flex-col justify-between">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+            Dead / Unreachable
           </span>
-          <span className="font-mono px-2 py-0.5 rounded-md bg-emerald-950/30 text-emerald-300 border border-emerald-500/30 tabular-nums">
-            {metrics.mitigated_count} Mitigated
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-bold font-mono text-slate-200 tabular-nums">
+              {metrics.unreachable_count}
+            </span>
+            <span className="text-[11px] text-slate-400">{deadPct}% dropped</span>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-emerald-950/20 border border-emerald-500/30 px-3.5 py-2.5 flex flex-col justify-between">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300">
+            Guarded (UNSAT)
           </span>
-          <button
-            type="button"
-            onClick={onFilterReachable}
-            className={`font-mono font-semibold px-2.5 py-0.5 rounded-md border tabular-nums transition cursor-pointer ${
-              metrics.reachable_count > 0
-                ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/40"
-                : "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
-            }`}
-            title="Focus reachable vulnerabilities"
-          >
-            {metrics.reachable_count} Reachable
-          </button>
-          <span className="hidden md:inline text-slate-500">·</span>
-          <span className="hidden md:inline font-mono text-cyan-300 tabular-nums">
-            {metrics.noise_reduction_pct}% noise eliminated
-          </span>
-          <span className="hidden lg:inline text-slate-500">·</span>
-          <span className="hidden lg:inline font-mono text-slate-400 tabular-nums">
-            {metrics.total_functions} fns / {metrics.total_entrypoints} routes · Z3 {metrics.z3_total_ms}ms
-          </span>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-bold font-mono text-emerald-300 tabular-nums">
+              {metrics.mitigated_count}
+            </span>
+            <span className="text-[11px] text-emerald-200/80">
+              {mitPct}% proven safe
+            </span>
+          </div>
         </div>
 
         <button
-          onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-slate-200 cursor-pointer"
+          type="button"
+          onClick={onFilterReachable}
+          className={`text-left rounded-xl px-3.5 py-2.5 border flex flex-col justify-between transition cursor-pointer ${
+            metrics.reachable_count > 0
+              ? "bg-rose-950/30 hover:bg-rose-950/45 border-rose-500/45"
+              : "bg-emerald-950/25 border-emerald-500/40"
+          }`}
+          title="Focus exploitable vulnerabilities"
         >
-          <Filter className="h-3 w-3 text-cyan-400" />
-          {expanded ? "Hide Pipeline" : "Pipeline"}
-          {expanded ? (
-            <ChevronUp className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5" />
-          )}
+          <span
+            className={`text-[10px] font-mono uppercase tracking-wider ${
+              metrics.reachable_count > 0 ? "text-rose-300" : "text-emerald-300"
+            }`}
+          >
+            Exploitable (SAT)
+          </span>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span
+              className={`text-lg font-bold font-mono tabular-nums ${
+                metrics.reachable_count > 0 ? "text-rose-400" : "text-emerald-400"
+              }`}
+            >
+              {metrics.reachable_count}
+            </span>
+            <span className="text-[11px] text-slate-300 underline">
+              {metrics.reachable_count > 0 ? "Fix now →" : "All clear"}
+            </span>
+          </div>
         </button>
+
+        <div className="col-span-2 lg:col-span-1 rounded-xl bg-cyan-950/20 border border-cyan-500/30 px-3.5 py-2.5 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
+              Noise Removed
+            </span>
+            <button
+              onClick={() => setExpanded((v) => !v)}
+              className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-300 hover:text-white cursor-pointer"
+            >
+              <Filter className="h-3 w-3 text-cyan-400" />
+              {expanded ? "Hide" : "Pipeline"}
+              {expanded ? (
+                <ChevronUp className="h-3 w-3" />
+              ) : (
+                <ChevronDown className="h-3 w-3" />
+              )}
+            </button>
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-bold font-mono text-cyan-300 tabular-nums">
+              {metrics.noise_reduction_pct}%
+            </span>
+            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              Z3 {metrics.z3_total_ms}ms
+            </span>
+          </div>
+        </div>
       </div>
 
       {expanded && (

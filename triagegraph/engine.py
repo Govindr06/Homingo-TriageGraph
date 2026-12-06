@@ -180,13 +180,14 @@ def _run_pipeline(
     api_key: Optional[str] = None,
     use_gemini: bool = True,
     gemini_model: Optional[str] = None,
+    exclude_dirs: Optional[List[str]] = None,
 ) -> ScanResult:
     env_cfg = load_repo_env_config(repo_root)
     if env_overrides:
         for k, v in env_overrides.items():
             env_cfg[k.upper()] = v
 
-    callgraph = build_call_graph(repo_root)
+    callgraph = build_call_graph(repo_root, exclude_dirs=set(exclude_dirs) if exclude_dirs else None)
     findings: List[Finding] = []
     llm_modes: set[str] = set()
     z3_total_ms = 0.0
@@ -281,13 +282,14 @@ def scan_repository(
     use_gemini: bool = True,
     enable_live_osv: bool = False,
     gemini_model: Optional[str] = None,
+    exclude_dirs: Optional[List[str]] = None,
 ) -> ScanResult:
     """Scan a real repository directory on disk for dependency CVE reachability."""
     resolved = repo_path.resolve()
     if not resolved.is_dir():
         raise FileNotFoundError(f"Target repository path does not exist: {resolved}")
 
-    deps = parse_repo_manifests(resolved)
+    deps = parse_repo_manifests(resolved, exclude_dirs=set(exclude_dirs) if exclude_dirs else None)
     advisory_pairs = lookup_advisories_for_dependencies(deps, enable_live_osv=enable_live_osv)
     return _run_pipeline(
         repo_root=resolved,
@@ -298,6 +300,7 @@ def scan_repository(
         api_key=api_key,
         use_gemini=use_gemini,
         gemini_model=gemini_model,
+        exclude_dirs=exclude_dirs,
     )
 
 

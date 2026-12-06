@@ -1,6 +1,9 @@
 """Comprehensive end-to-end tests covering every UI action, API endpoint, and CLI mode."""
 
 from pathlib import Path
+import subprocess
+import sys
+
 from fastapi.testclient import TestClient
 
 from triagegraph.api import app
@@ -268,7 +271,18 @@ def test_every_ui_button_and_api_workflow():
 
 def test_cli_all_formats_and_gate_exit_codes(tmp_path):
     assert cli_main(["scan", str(DEMO_FINPAY), "--fail-on-reachable", "--no-gemini"]) == 2
+    proc = subprocess.run(
+        [sys.executable, "-m", "triagegraph.cli", "scan", str(DEMO_FINPAY), "--fail-on-reachable", "--no-gemini"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "exiting with code 2" in proc.stderr
     assert cli_main(["scan", str(DEMO_FINPAY), "--no-gemini"]) == 0
+    # Scanning repo root while excluding intentionally vulnerable demo_repos passes gate
+    repo_root = Path(__file__).resolve().parent.parent
+    assert cli_main(["scan", str(repo_root), "--exclude", "demo_repos", "--fail-on-reachable", "--no-gemini"]) == 0
 
     for fmt, fname in (
         ("json", "out.json"),

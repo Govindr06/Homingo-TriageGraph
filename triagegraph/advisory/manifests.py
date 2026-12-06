@@ -6,13 +6,24 @@ import json
 from pathlib import Path
 import re
 import tomllib
-from typing import List
+from typing import List, Optional, Set
 import xml.etree.ElementTree as ET
 
 from triagegraph.models import DependencyItem
 
 
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", "target"}
+
+
+def _is_excluded(rel: Path, skip: Set[str]) -> bool:
+    rel_posix = rel.as_posix().lower()
+    if any(part in skip for part in rel.parts):
+        return True
+    for ex in skip:
+        ex_clean = ex.strip("/\\").lower()
+        if "/" in ex_clean and (rel_posix == ex_clean or rel_posix.startswith(ex_clean + "/")):
+            return True
+    return False
 
 
 def _parse_req_line(line: str, rel_manifest: str) -> DependencyItem | None:
@@ -35,16 +46,17 @@ def _parse_req_line(line: str, rel_manifest: str) -> DependencyItem | None:
     )
 
 
-def parse_repo_manifests(repo_root: Path) -> List[DependencyItem]:
+def parse_repo_manifests(repo_root: Path, exclude_dirs: Optional[Set[str]] = None) -> List[DependencyItem]:
     """Discover and parse all dependency manifests inside repo_root."""
     deps: List[DependencyItem] = []
     seen: set[tuple[str, str, str]] = set()
+    skip = SKIP_DIRS | ({d.strip("/\\") for d in exclude_dirs if d.strip()} if exclude_dirs else set())
 
     for path in sorted(repo_root.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(repo_root)
-        if any(part in SKIP_DIRS for part in rel.parts):
+        if _is_excluded(rel, skip):
             continue
         rel_str = rel.as_posix()
 

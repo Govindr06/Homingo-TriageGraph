@@ -126,7 +126,26 @@ def _find_matching_brace(lines: List[str], start_line_idx: int) -> int:
     depth = 0
     opened = False
     for idx in range(start_line_idx, len(lines)):
-        for ch in lines[idx]:
+        line = lines[idx]
+        i = 0
+        n = len(line)
+        in_str: Optional[str] = None
+        while i < n:
+            ch = line[i]
+            if in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                break
+            if ch in ('"', "'", "`"):
+                in_str = ch
+                i += 1
+                continue
             if ch == "{":
                 depth += 1
                 opened = True
@@ -134,6 +153,7 @@ def _find_matching_brace(lines: List[str], start_line_idx: int) -> int:
                 depth -= 1
                 if opened and depth <= 0:
                     return idx
+            i += 1
     return len(lines) - 1
 
 

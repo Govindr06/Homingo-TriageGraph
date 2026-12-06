@@ -18,31 +18,53 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python & Node
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install TriageGraph
-        run: pip install -e .
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
-      - name: Run Z3 Formal Reachability Gate & Generate Artifacts
+      - name: Install TriageGraph & Build Frontend
+        run: |
+          pip install -e . pytest
+          cd frontend && npm ci && npm run build
+
+      - name: Run Test Suite
+        run: pytest -v
+
+      - name: Run Z3 Formal Reachability Gate (Project Source)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          triagegraph scan . --format sarif --out triagegraph.sarif
-          triagegraph scan . --format openvex --out triagegraph.vex.json
-          triagegraph scan . --format markdown --out triagegraph-summary.md --fail-on-reachable
+          triagegraph scan . --exclude demo_repos --no-gemini --fail-on-reachable
+
+      - name: Generate Demo Compliance & Remediation Artifacts
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          triagegraph scan ./demo_repos/finpay_core --format sarif --out triagegraph.sarif --no-gemini
+          triagegraph scan ./demo_repos/finpay_core --format openvex --out triagegraph.vex.json --no-gemini
+          triagegraph scan ./demo_repos/finpay_core --format remediation-json --out remediation.json --no-gemini
+          triagegraph scan ./demo_repos/finpay_core --format markdown --out triagegraph-summary.md --no-gemini
 
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: triagegraph.sarif
 
-      - name: Upload OpenVEX Compliance Artifact
+      - name: Upload Compliance & Remediation Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: triagegraph-openvex-attestation
-          path: triagegraph.vex.json
+          name: triagegraph-compliance-artifacts
+          path: |
+            triagegraph.vex.json
+            triagegraph.sarif
+            remediation.json
+            triagegraph-summary.md

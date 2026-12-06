@@ -5,6 +5,7 @@ import {
   Flame,
   FolderSearch,
   KeyRound,
+  MessageSquareText,
   RefreshCw,
   Shield,
   ShieldCheck,
@@ -46,11 +47,13 @@ interface OverviewHeaderProps {
   geminiKeySet: boolean;
   geminiEnvConfigured: boolean;
   geminiModel: string;
+  copilotOpen: boolean;
   onSelectTarget: (id: string) => void;
   onRescan: () => void;
   onOpenScanModal: () => void;
   onOpenExportModal: () => void;
   onOpenSettingsModal: () => void;
+  onToggleCopilot: () => void;
 }
 
 export const OverviewHeader: React.FC<OverviewHeaderProps> = ({
@@ -64,11 +67,13 @@ export const OverviewHeader: React.FC<OverviewHeaderProps> = ({
   geminiKeySet,
   geminiEnvConfigured,
   geminiModel,
+  copilotOpen,
   onSelectTarget,
   onRescan,
   onOpenScanModal,
   onOpenExportModal,
   onOpenSettingsModal,
+  onToggleCopilot,
 }) => {
   const geminiReady = geminiKeySet || geminiEnvConfigured || scan?.llm_mode === "gemini";
   const threatLevel: ThreatLevel = scan?.metrics.threat_level ?? "NONE";
@@ -189,6 +194,19 @@ export const OverviewHeader: React.FC<OverviewHeaderProps> = ({
               <span className="hidden md:inline">
                 {geminiKeySet ? "Key Set" : geminiEnvConfigured ? ".env Key" : "API Key"}
               </span>
+            </button>
+
+            <button
+              onClick={onToggleCopilot}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                copilotOpen
+                  ? "bg-violet-500/20 text-violet-100 border-violet-400/60"
+                  : "bg-[#0c1324] text-slate-200 border-slate-700/80 hover:bg-slate-800"
+              }`}
+              title="Open Proof-Grounded Security Copilot"
+            >
+              <MessageSquareText className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+              <span className="hidden sm:inline">Copilot AI</span>
             </button>
 
             <button

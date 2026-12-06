@@ -48,6 +48,16 @@ export const FindingsList: React.FC<FindingsListProps> = ({
 }) => {
   const [query, setQuery] = useState("");
 
+  const counts = useMemo(
+    () => ({
+      ALL: findings.length,
+      REACHABLE: findings.filter((f) => f.verdict === "REACHABLE").length,
+      MITIGATED: findings.filter((f) => f.verdict === "MITIGATED").length,
+      UNREACHABLE: findings.filter((f) => f.verdict === "UNREACHABLE").length,
+    }),
+    [findings]
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return findings.filter((f) => {
@@ -62,7 +72,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
   }, [findings, filter, query]);
 
   return (
-    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden xl:h-[calc(100vh-145px)] min-h-[480px]">
+    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden lg:max-h-[calc(100vh-170px)] min-h-[420px]">
       <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -73,7 +83,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
           </span>
         </div>
 
-          <div className="relative">
+        <div className="relative">
           <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input
             type="text"
@@ -90,25 +100,25 @@ export const FindingsList: React.FC<FindingsListProps> = ({
             <button
               key={tab}
               onClick={() => onChangeFilter(tab)}
-              className={`text-[10px] font-semibold py-1 rounded-md transition cursor-pointer ${
+              className={`text-[10px] font-semibold py-1.5 rounded-md transition cursor-pointer ${
                 filter === tab
                   ? "bg-slate-800 text-white shadow-sm"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
               {tab === "ALL"
-                ? "All"
+                ? `All (${counts.ALL})`
                 : tab === "REACHABLE"
-                ? "Exploits"
+                ? `Hit (${counts.REACHABLE})`
                 : tab === "MITIGATED"
-                ? "Blocked"
-                : "Dead"}
+                ? `Safe (${counts.MITIGATED})`
+                : `Dead (${counts.UNREACHABLE})`}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
         {filtered.map((f) => {
           const active = f.id === selectedFindingId;
           const vmeta = VERDICT_META[f.verdict];
@@ -118,9 +128,9 @@ export const FindingsList: React.FC<FindingsListProps> = ({
               key={f.id}
               onClick={() => onSelectFinding(f.id)}
               aria-pressed={active}
-              className={`w-full text-left p-3 rounded-xl border transition cursor-pointer ${
+              className={`w-full text-left p-3.5 rounded-xl border transition cursor-pointer space-y-2 ${
                 active
-                  ? "bg-cyan-500/10 border-cyan-500/50 shadow-md shadow-cyan-950/40"
+                  ? "bg-cyan-500/10 border-cyan-500/55 shadow-md shadow-cyan-950/40"
                   : "bg-slate-900/50 border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/90"
               }`}
             >
@@ -132,7 +142,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                   </span>
                 </div>
                 <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border tabular-nums ${
+                  className={`shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded border tabular-nums ${
                     SEV_STYLE[f.effective_threat || f.contract.severity] || SEV_STYLE.MEDIUM
                   }`}
                   title={`Base CVSS ${f.contract.cvss_score} (${f.contract.severity}) -> Effective Threat: ${f.effective_threat}`}
@@ -143,35 +153,31 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                 </span>
               </div>
 
-              <div className="mt-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-200 truncate">
                   {f.contract.package}
                   <span className="text-slate-500 font-mono text-[11px] ml-1">
                     @{f.installed_version || "*"}
                   </span>
                 </span>
-                <span className="text-[10px] font-mono text-slate-400">
+                <span className="text-[10px] font-mono text-slate-400 shrink-0">
                   {f.contract.ecosystem}
                 </span>
               </div>
 
-              <p className="mt-1 text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
-                {f.contract.title}
-              </p>
-
-              <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
                 <span
-                  className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${vmeta.badge}`}
+                  className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border shrink-0 ${vmeta.badge}`}
                 >
                   {vmeta.label}
                 </span>
                 {route ? (
-                  <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]">
+                  <span className="text-[10px] font-mono text-slate-400 truncate max-w-[155px]">
                     {route}
                   </span>
                 ) : (
                   <span className="text-[10px] font-mono text-slate-500">
-                    0 paths
+                    0 prod paths
                   </span>
                 )}
               </div>
