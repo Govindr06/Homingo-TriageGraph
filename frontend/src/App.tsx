@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Cpu, GitBranch, GitPullRequest, KeyRound, Sliders, Wrench, X } from "lucide-react";
+import {
+  Cpu,
+  GitBranch,
+  GitPullRequest,
+  KeyRound,
+  Sliders,
+  Sparkles,
+  Wrench,
+  X,
+} from "lucide-react";
 import {
   fetchHealth,
   fetchTargets,
@@ -81,6 +90,7 @@ export function App() {
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   const loadTargets = useCallback(async () => {
     try {
@@ -97,10 +107,13 @@ export function App() {
       tpath: string,
       key: string,
       model?: string,
-      useGemini = true
+      useGemini = true,
+      silentOnError = false
     ) => {
-      setLoading(true);
-      setError(null);
+      if (!silentOnError) {
+        setLoading(true);
+        setError(null);
+      }
       try {
         const res = await runScan({
           targetId: tpath ? undefined : tid,
@@ -122,9 +135,13 @@ export function App() {
         );
         await loadTargets();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Scan failed");
+        if (!silentOnError) {
+          setError(e instanceof Error ? e.message : "Scan failed");
+        }
       } finally {
-        setLoading(false);
+        if (!silentOnError) {
+          setLoading(false);
+        }
       }
     },
     [loadTargets]
@@ -132,13 +149,13 @@ export function App() {
 
   useEffect(() => {
     loadTargets();
-    // Instant AST + Z3 render (~1.5s), then automatically enrich via 1 batched Gemini call if env key is set
+    // Instant AST + Z3 render (~1.5s), then silently enrich via Gemini in background if env key is set
     executeScan("finpay_core", "", "", undefined, false).then(() => {
       fetchHealth()
         .then((h) => {
           setGeminiEnvConfigured(Boolean(h.gemini_env_configured));
           if (h.gemini_env_configured) {
-            executeScan("finpay_core", "", "", undefined, true);
+            executeScan("finpay_core", "", "", undefined, true, true);
           }
         })
         .catch(() => {});
@@ -432,14 +449,16 @@ export function App() {
         geminiKeySet={Boolean(geminiKey.trim())}
         geminiEnvConfigured={geminiEnvConfigured}
         geminiModel={geminiModel}
+        copilotOpen={copilotOpen}
         onSelectTarget={handleSelectTarget}
         onRescan={handleReverify}
         onOpenScanModal={() => setScanModalOpen(true)}
         onOpenExportModal={() => setExportModalOpen(true)}
         onOpenSettingsModal={() => setSettingsOpen(true)}
+        onToggleCopilot={() => setCopilotOpen((v) => !v)}
       />
 
-      <main className="flex-1 max-w-[1680px] w-full mx-auto px-4 sm:px-6 py-4">
+      <main className="flex-1 max-w-[1720px] w-full mx-auto px-4 sm:px-6 py-4">
         {error && (
           <div className="mb-4 p-3 rounded-xl bg-rose-950/30 border border-rose-500/40 text-xs text-rose-200">
             {error}
@@ -462,9 +481,9 @@ export function App() {
               }}
             />
 
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-              {/* Left Queue */}
-              <div className="xl:col-span-3">
+            <div className="flex flex-col lg:flex-row gap-4 items-start">
+              {/* Left Queue Rail */}
+              <div className="w-full lg:w-[320px] xl:w-[348px] shrink-0">
                 <FindingsList
                   findings={scan.findings}
                   selectedFindingId={activeFinding.id}
@@ -474,71 +493,91 @@ export function App() {
                 />
               </div>
 
-            {/* Center Workbench */}
-            <section className="xl:col-span-6 space-y-3 min-w-0">
-              {/* Active Finding Header + Tabs */}
-              <div className="bg-[#0a1020] border border-slate-800/80 rounded-2xl p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <span className="text-sm font-mono font-bold text-white">
-                      {activeFinding.contract.cve_id}
-                    </span>
-                    <span className="text-xs font-mono text-cyan-300">
-                      {activeFinding.contract.package}@{activeFinding.installed_version || "*"}
-                    </span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
-                      {activeFinding.contract.cwe_id}
-                    </span>
-                  </div>
-                  <span
-                    className={`text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full border ${
-                      activeFinding.verdict === "REACHABLE"
-                        ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
-                        : activeFinding.verdict === "MITIGATED"
-                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
-                        : "bg-slate-800 text-slate-300 border-slate-700"
-                    }`}
-                  >
-                    {activeFinding.verdict}
-                  </span>
-                </div>
-                <h2 className="text-xs sm:text-sm font-medium text-slate-300 mt-1.5 truncate">
-                  {activeFinding.contract.title}
-                </h2>
+              {/* Spacious Primary Workbench */}
+              <section className="flex-1 w-full min-w-0 space-y-4">
+                {/* Active Finding Context Header + Tabs */}
+                <div className="bg-[#0a1020] border border-slate-800/80 rounded-2xl p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                      <span className="text-base font-mono font-bold text-white">
+                        {activeFinding.contract.cve_id}
+                      </span>
+                      <span className="text-xs font-mono text-cyan-300 bg-cyan-950/40 px-2 py-0.5 rounded border border-cyan-500/30">
+                        {activeFinding.contract.package}@{activeFinding.installed_version || "*"}
+                      </span>
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                        {activeFinding.contract.cwe_id} · CVSS {activeFinding.contract.cvss_score}
+                      </span>
+                    </div>
 
-                <div
-                  role="tablist"
-                  aria-label="Finding Analysis Views"
-                  className="flex gap-1.5 mt-3 pt-2.5 border-t border-slate-800/80 overflow-x-auto whitespace-nowrap"
-                >
-                  {[
-                    { id: "graph", label: "Call Graph & Code", icon: GitBranch },
-                    { id: "proof", label: "Z3 Proof & PoC", icon: Cpu },
-                    { id: "remediation", label: "Auto-Fix & Verify", icon: Wrench },
-                    { id: "prgate", label: "PR Merge Gate", icon: GitPullRequest },
-                    { id: "drift", label: "What-If Config Drift", icon: Sliders },
-                  ].map((tab) => {
-                    const Icon = tab.icon;
-                    const active = activeTab === tab.id;
-                    return (
+                    <div className="flex items-center gap-2">
                       <button
-                        key={tab.id}
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setActiveTab(tab.id as CenterTab)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 ${
-                          active
-                            ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/40"
-                            : "bg-slate-900/60 text-slate-300 hover:text-white border border-slate-800"
+                        type="button"
+                        onClick={() => setCopilotOpen(true)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border border-violet-500/35 transition cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3 text-violet-400" />
+                        Ask Copilot
+                      </button>
+                      <span
+                        className={`text-[11px] font-mono font-semibold px-2.5 py-1 rounded-full border ${
+                          activeFinding.verdict === "REACHABLE"
+                            ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                            : activeFinding.verdict === "MITIGATED"
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                            : "bg-slate-800 text-slate-300 border-slate-700"
                         }`}
                       >
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                        {tab.label}
-                      </button>
-                    );
-                  })}
+                        {activeFinding.verdict}
+                      </span>
+                    </div>
+                  </div>
+
+                  <h2 className="text-sm font-semibold text-slate-100 mt-2">
+                    {activeFinding.contract.title}
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    {activeFinding.impact_summary}
+                  </p>
+
+                  <div
+                    role="tablist"
+                    aria-label="Finding Analysis Views"
+                    className="flex flex-wrap gap-2 mt-3.5 pt-3 border-t border-slate-800/80"
+                  >
+                    {[
+                      { id: "graph", label: "Call Graph & Code", icon: GitBranch },
+                      { id: "proof", label: "Z3 Proof & PoC", icon: Cpu },
+                      { id: "remediation", label: "Auto-Fix & Verify", icon: Wrench },
+                      { id: "prgate", label: "PR Merge Gate", icon: GitPullRequest },
+                      { id: "drift", label: "Config Drift", icon: Sliders },
+                    ].map((tab) => {
+                      const Icon = tab.icon;
+                      const active = activeTab === tab.id;
+                      const needsFixDot =
+                        tab.id === "remediation" && activeFinding.verdict === "REACHABLE";
+                      return (
+                        <button
+                          key={tab.id}
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setActiveTab(tab.id as CenterTab)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 ${
+                            active
+                              ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/45 shadow-sm"
+                              : "bg-slate-900/60 text-slate-300 hover:text-white border border-slate-800"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                          {tab.label}
+                          {needsFixDot && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-rose-400 ml-0.5" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
 
               {activeTab === "graph" && (
                 <CallGraphViewer
@@ -611,22 +650,32 @@ export function App() {
                   onResetEnv={handleResetEnv}
                 />
               )}
-            </section>
+              </section>
+            </div>
 
-            {/* Right Security Copilot */}
-            <div className="xl:col-span-3">
-              <CopilotChat
-                targetId={selectedTargetId}
-                customTargetPath={customTargetPath || undefined}
-                selectedFinding={activeFinding}
-                envOverrides={envOverrides}
-                fileOverrides={patchedFiles}
-                geminiKey={geminiKey}
-                geminiEnvConfigured={geminiEnvConfigured}
-                geminiModel={geminiModel}
-              />
-            </div>
-            </div>
+            {/* Slide-Over Security Copilot Drawer */}
+            {copilotOpen && (
+              <div className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[2px]">
+                <div
+                  className="flex-1"
+                  onClick={() => setCopilotOpen(false)}
+                  aria-hidden="true"
+                />
+                <div className="w-full sm:w-[440px] max-w-full h-full p-3 sm:p-4 bg-[#060913]/95 border-l border-slate-800 shadow-2xl">
+                  <CopilotChat
+                    targetId={selectedTargetId}
+                    customTargetPath={customTargetPath || undefined}
+                    selectedFinding={activeFinding}
+                    envOverrides={envOverrides}
+                    fileOverrides={patchedFiles}
+                    geminiKey={geminiKey}
+                    geminiEnvConfigured={geminiEnvConfigured}
+                    geminiModel={geminiModel}
+                    onClose={() => setCopilotOpen(false)}
+                  />
+                </div>
+              </div>
+            )}
           </>
         ) : scan && !activeFinding ? (
           <div className="py-20 text-center bg-[#0a1020] border border-slate-800/80 rounded-2xl max-w-2xl mx-auto mt-8 p-6">

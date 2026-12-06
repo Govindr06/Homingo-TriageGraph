@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Send, Sparkles, User } from "lucide-react";
+import { Bot, Send, Sparkles, User, X } from "lucide-react";
 import { askSecurityCopilot } from "../api";
 import type { Finding } from "../types";
 
@@ -20,6 +20,7 @@ interface CopilotChatProps {
   geminiKey: string;
   geminiEnvConfigured?: boolean;
   geminiModel: string;
+  onClose?: () => void;
 }
 
 function renderInlineMarkdown(line: string): React.ReactNode[] {
@@ -76,6 +77,7 @@ export const CopilotChat: React.FC<CopilotChatProps> = ({
   geminiKey,
   geminiEnvConfigured = false,
   geminiModel,
+  onClose,
 }) => {
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -148,17 +150,29 @@ export const CopilotChat: React.FC<CopilotChatProps> = ({
   ];
 
   return (
-    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden xl:h-[calc(100vh-145px)] min-h-[480px]">
-      <div className="px-3.5 py-3 border-b border-slate-800/80 flex items-center justify-between bg-slate-900/40">
+    <aside className="flex flex-col bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden h-full">
+      <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between bg-slate-900/60">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-violet-400" />
           <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
             Proof-Grounded Copilot
           </h2>
         </div>
-        <span className="text-[10px] font-mono text-slate-400">
-          {geminiKey || geminiEnvConfigured ? geminiModel : "Grounded Local"}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-mono text-slate-400">
+            {geminiKey || geminiEnvConfigured ? geminiModel : "Grounded Local"}
+          </span>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Security Copilot"
+              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-3">

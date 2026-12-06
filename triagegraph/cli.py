@@ -71,6 +71,7 @@ def main(argv: List[str] | None = None) -> int:
     scan_cmd.add_argument("--fail-on-reachable", action="store_true", help="Exit 2 if any CVE is formally proven REACHABLE (SAT)")
     scan_cmd.add_argument("--live-osv", action="store_true", help="Query OSV.dev API in addition to built-in CVE catalog")
     scan_cmd.add_argument("--no-gemini", action="store_true", help="Disable Gemini API even if GEMINI_API_KEY is set")
+    scan_cmd.add_argument("--exclude", action="append", default=[], help="Directory names/paths to exclude (e.g. --exclude demo_repos)")
 
     serve_cmd = sub.add_parser("serve", help="Launch TriageGraph Web Workbench & API server")
     serve_cmd.add_argument("--host", default="127.0.0.1")
@@ -88,6 +89,7 @@ def main(argv: List[str] | None = None) -> int:
         env_overrides=env_overrides,
         use_gemini=not args.no_gemini,
         enable_live_osv=args.live_osv,
+        exclude_dirs=args.exclude,
     )
 
     if args.format == "table":
@@ -112,8 +114,14 @@ def main(argv: List[str] | None = None) -> int:
         else:
             print(rendered)
 
-    if args.fail_on_reachable and result.metrics.reachable_count > 0:
-        return 2
+    if args.fail_on_reachable:
+        if result.metrics.reachable_count > 0:
+            print(
+                f"[GATE FAIL] {result.metrics.reachable_count} REACHABLE CVE(s) detected; exiting with code 2.",
+                file=sys.stderr,
+            )
+            return 2
+        print("[GATE PASS] 0 REACHABLE CVEs detected; exiting with code 0.", file=sys.stderr)
     return 0
 
 

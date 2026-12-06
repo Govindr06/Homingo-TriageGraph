@@ -10,3 +10,4 @@ frontend/dist/
 triagegraph.sarif
 triagegraph.vex.json
 triagegraph-summary.md
+target/

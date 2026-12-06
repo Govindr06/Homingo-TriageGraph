@@ -92,3 +92,13 @@ Open **http://127.0.0.1:8000** in your browser to explore:
 ```
 
 See the full step-by-step verification manual in [TESTING.md](TESTING.md) (covering all 4 demo repos, Config Drift, Web Workbench workflows, live HTTP `curl` verification, and troubleshooting).
+
+---
+
+## AI Tools, APIs & Open-Source Stack
+
+* **LLM & Agent APIs:** Google Gemini Interactions API (`google-genai`, models `gemini-4-hydrogen` and `gemini-3.5-flash-lite`) for advisory-to-contract compilation, CEGIS patch synthesis, and proof-grounded Security Copilot Q&A.
+* **Formal Verification & Security:** `z3-solver` (SMT-LIB2 solver with `unsat_core` proofs), OSV.dev Batch API (`https://api.osv.dev/v1/querybatch`), OpenVEX v0.2.0, and SARIF 2.1.0.
+* **Backend & AST Analyzers:** Python 3 (`ast`, `FastAPI`, `Uvicorn`, `Pydantic`, `httpx`, `PyYAML`), TypeScript Compiler API (`typescript` via Node.js bridge), and custom Go / Java / Rust analyzers.
+* **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, and Lucide React icons.
+* **AI Coding Tools:** Built with Google Antigravity AI coding assistant.

@@ -139,16 +139,25 @@ class RepoCallGraph:
                 visited.remove(edge.callee_id)
 
 
-def _iter_source_files(repo_root: Path) -> Tuple[List[Path], List[Path], List[Path], List[Path], List[Path]]:
+def _iter_source_files(
+    repo_root: Path,
+    exclude_dirs: Optional[Set[str]] = None,
+) -> Tuple[List[Path], List[Path], List[Path], List[Path], List[Path]]:
     py_files: List[Path] = []
     js_files: List[Path] = []
     go_files: List[Path] = []
     java_files: List[Path] = []
     rust_files: List[Path] = []
+    skip = SKIP_DIRS | ({d.strip("/\\") for d in exclude_dirs if d.strip()} if exclude_dirs else set())
     for path in sorted(repo_root.rglob("*")):
         if not path.is_file():
             continue
-        if any(part in SKIP_DIRS for part in path.relative_to(repo_root).parts):
+        rel = path.relative_to(repo_root)
+        rel_posix = rel.as_posix().lower()
+        if any(part in skip for part in rel.parts) or any(
+            "/" in ex.lower() and (rel_posix == ex.lower() or rel_posix.startswith(ex.lower() + "/"))
+            for ex in skip
+        ):
             continue
         suf = path.suffix.lower()
         if suf == ".py":
@@ -187,9 +196,13 @@ def _resolve_internal_callees(
         caller_dir = Path(analysis.rel_path).parent
         for edge in analysis.edges:
             sym = edge.callee_symbol
+            norm_sym = sym.replace("::", ".")
             # 1. Exact module.symbol match (from `from app.legacy_export import foo`)
             if sym in by_mod_fn:
                 edge.callee_id = by_mod_fn[sym]
+                continue
+            if norm_sym in by_mod_fn:
+                edge.callee_id = by_mod_fn[norm_sym]
                 continue
             # 2. Same-file function call
             if (analysis.rel_path, sym) in by_file_fn:
@@ -211,17 +224,17 @@ def _resolve_internal_callees(
                 if edge.callee_id:
                     continue
             # 4. Unique short-name match within same language if unambiguous
-            short = sym.split(".")[-1]
+            short = norm_sym.split(".")[-1]
             cands = by_short_name.get(short, [])
             if len(cands) == 1:
                 # Avoid linking external library functions like `template` to unrelated local functions unless internal
-                if "." not in sym or sym.startswith("app.") or sym.startswith("./"):
+                if "." not in sym or sym.startswith("app.") or sym.startswith("./") or "::" in sym:
                     edge.callee_id = cands[0]
 
 
-def build_call_graph(repo_root: Path) -> RepoCallGraph:
+def build_call_graph(repo_root: Path, exclude_dirs: Optional[Set[str]] = None) -> RepoCallGraph:
     """Parse Python, JS/TS, Go, Java, and Rust files under repo_root into a unified RepoCallGraph."""
-    py_files, js_files, go_files, java_files, rust_files = _iter_source_files(repo_root)
+    py_files, js_files, go_files, java_files, rust_files = _iter_source_files(repo_root, exclude_dirs=exclude_dirs)
     analyses: List[PythonFileAnalysis] = []
 
     languages: List[str] = []
