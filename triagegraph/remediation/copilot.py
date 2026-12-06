@@ -93,7 +93,7 @@ def _deterministic_patch_for_finding(
         return rel_file, patched, explanation
 
     # 2. PyYAML unsafe loader -> yaml.safe_load
-    if pkg == "pyyaml" or "yaml." in sink:
+    if pkg == "pyyaml" or ("yaml." in sink and rel_file.endswith(".py")):
         patched = re.sub(
             r"yaml\.load\(([^,\n]+),\s*Loader\s*=\s*[^)\n]+\)",
             r"yaml.safe_load(\1)",
@@ -194,12 +194,83 @@ def _deterministic_patch_for_finding(
         explanation = "Replaced `shell=True` with `shell=False` to prevent OS command injection."
         return rel_file, patched, explanation
 
+    # 7. Go yaml.Unmarshal -> yaml.UnmarshalStrict
+    if rel_file.endswith(".go") and ("yaml" in pkg or "unmarshal" in sink):
+        patched = original.replace("yaml.Unmarshal(", "yaml.UnmarshalStrict(")
+        explanation = "Switched `yaml.Unmarshal` to `yaml.UnmarshalStrict` to block unexpected YAML decoding."
+        return rel_file, patched, explanation
+
+    # 8. Go jwt-go / npm jsonwebtoken -> explicit auth/algorithm guard
+    if "jwt" in pkg or "jwt" in sink:
+        lines = original.splitlines(keepends=True)
+        idx = max(0, reachable_path.sink_line - 1)
+        indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
+        if rel_file.endswith(".go"):
+            guard_block = f"{indent}if !verifyAdminAuth(c) {{\n{indent}\treturn\n{indent}}}\n"
+        else:
+            guard_block = f"{indent}if (!verifyAuthAlgorithm(req.headers.authorization)) {{\n{indent}  return res.status(401).json({{ error: 'Invalid JWT' }});\n{indent}}}\n"
+        patched = "".join(lines[:idx] + [guard_block] + lines[idx:])
+        explanation = "Added explicit JWT algorithm & authorization verification guard before token parsing."
+        return rel_file, patched, explanation
+
+    # 9. Java Log4j2 -> input sanitization guard
+    if rel_file.endswith(".java") and ("log4j" in pkg or "logger" in sink):
+        lines = original.splitlines(keepends=True)
+        idx = max(0, reachable_path.sink_line - 1)
+        indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
+        guard_block = (
+            f"{indent}if (!sanitizeJndiInput(payload)) {{\n"
+            f'{indent}    throw new IllegalArgumentException("Blocked JNDI lookup payload");\n'
+            f"{indent}}}\n"
+        )
+        helper = (
+            "\n    private boolean sanitizeJndiInput(String val) {\n"
+            '        return val != null && !val.contains("${");\n'
+            "    }\n"
+        )
+        last_brace = original.rfind("}")
+        patched_body = "".join(lines[:idx] + [guard_block] + lines[idx:])
+        if "sanitizeJndiInput" not in patched_body and last_brace != -1:
+            lb = patched_body.rfind("}")
+            patched = patched_body[:lb] + helper + patched_body[lb:]
+        else:
+            patched = patched_body
+        explanation = "Added `sanitizeJndiInput(...)` guard blocking `${jndi:...}` lookups before Log4j2 logging."
+        return rel_file, patched, explanation
+
+    # 10. Java Jackson enableDefaultTyping -> remove default typing
+    if rel_file.endswith(".java") and ("jackson" in pkg or "readvalue" in sink):
+        patched = re.sub(r"^\s*\w+\.(?:enableDefaultTyping|activateDefaultTyping)\([^)]*\);\s*\r?\n", "", original, flags=re.MULTILINE)
+        explanation = "Removed Jackson `enableDefaultTyping()` to eliminate polymorphic deserialization RCE."
+        return rel_file, patched, explanation
+
+    # 11. Rust regex::Regex::new -> pattern sanitization guard
+    if rel_file.endswith(".rs") and ("regex" in pkg or "regex::new" in sink):
+        lines = original.splitlines(keepends=True)
+        idx = max(0, reachable_path.sink_line - 1)
+        indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
+        guard_block = (
+            f"{indent}if !sanitize_regex_pattern(pattern) {{\n"
+            f'{indent}    return Err("Rejected unsafe regex pattern");\n'
+            f"{indent}}}\n"
+        )
+        helper = "\nfn sanitize_regex_pattern(p: &str) -> bool {\n    p.len() <= 128 && !p.contains(\"(.*)+\")\n}\n"
+        patched = "".join(lines[:idx] + [guard_block] + lines[idx:]) + (helper if "sanitize_regex_pattern" not in original else "")
+        explanation = "Added `sanitize_regex_pattern(...)` length/backtracking guard before `Regex::new`."
+        return rel_file, patched, explanation
+
     # Fallback generic early guard before sink line
     lines = original.splitlines(keepends=True)
     idx = max(0, reachable_path.sink_line - 1)
     indent = re.match(r"^\s*", lines[idx]).group(0)  # type: ignore[union-attr]
     if rel_file.endswith(".py"):
         guard_block = f"{indent}if not sanitize_template(payload):\n{indent}    raise ValueError('Blocked unsafe input')\n"
+    elif rel_file.endswith(".go"):
+        guard_block = f"{indent}if !sanitizeInput(payload) {{\n{indent}\treturn\n{indent}}}\n"
+    elif rel_file.endswith(".java"):
+        guard_block = f"{indent}if (!sanitizeInput(payload)) {{\n{indent}    throw new IllegalArgumentException(\"Blocked unsafe input\");\n{indent}}}\n"
+    elif rel_file.endswith(".rs"):
+        guard_block = f"{indent}if !sanitize_input(payload) {{\n{indent}    return Err(\"Blocked unsafe input\");\n{indent}}}\n"
     else:
         guard_block = f"{indent}if (!sanitizeKeys(req.body)) {{\n{indent}  return res.status(400).json({{ error: 'Blocked' }});\n{indent}}}\n"
     patched = "".join(lines[:idx] + [guard_block] + lines[idx:])

@@ -1,4 +1,4 @@
-"""Parsers for Python and JavaScript/TypeScript dependency manifests."""
+"""Parsers for Python, JS/TS, Go, Java (Maven/Gradle), and Rust dependency manifests."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ from pathlib import Path
 import re
 import tomllib
 from typing import List
+import xml.etree.ElementTree as ET
 
 from triagegraph.models import DependencyItem
 
 
-SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}
+SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", "target"}
 
 
 def _parse_req_line(line: str, rel_manifest: str) -> DependencyItem | None:
@@ -90,5 +91,119 @@ def parse_repo_manifests(repo_root: Path) -> List[DependencyItem]:
                                     dev_only=is_dev,
                                 )
                             )
+
+        elif path.name == "go.mod":
+            in_block = False
+            for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.split("//", 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith("require ("):
+                    in_block = True
+                    continue
+                if in_block and line == ")":
+                    in_block = False
+                    continue
+                if line.startswith("require "):
+                    line = line[8:].strip()
+                elif not in_block:
+                    continue
+                parts = line.split()
+                if len(parts) >= 2:
+                    mod = parts[0].lower()
+                    ver = parts[1].lstrip("v")
+                    key = ("Go", mod, rel_str)
+                    if key not in seen:
+                        seen.add(key)
+                        deps.append(
+                            DependencyItem(
+                                package=mod,
+                                version=ver or "*",
+                                ecosystem="Go",
+                                manifest_path=rel_str,
+                            )
+                        )
+
+        elif path.name == "Cargo.toml":
+            try:
+                data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+            except tomllib.TOMLDecodeError:
+                continue
+            for section, is_dev in (("dependencies", False), ("dev-dependencies", True)):
+                sec = data.get(section, {})
+                if isinstance(sec, dict):
+                    for crate, spec in sec.items():
+                        if isinstance(spec, str):
+                            ver = spec.lstrip("^~>=< ")
+                        elif isinstance(spec, dict):
+                            ver = str(spec.get("version", "*")).lstrip("^~>=< ")
+                        else:
+                            ver = "*"
+                        key = ("crates.io", crate.lower(), rel_str)
+                        if key not in seen:
+                            seen.add(key)
+                            deps.append(
+                                DependencyItem(
+                                    package=crate.lower(),
+                                    version=ver or "*",
+                                    ecosystem="crates.io",
+                                    manifest_path=rel_str,
+                                    dev_only=is_dev,
+                                )
+                            )
+
+        elif path.name == "pom.xml":
+            try:
+                root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
+            except ET.ParseError:
+                continue
+            props: dict[str, str] = {}
+            for prop_el in root.findall(".//{*}properties/*"):
+                tag = prop_el.tag.split("}")[-1]
+                if prop_el.text:
+                    props[tag] = prop_el.text.strip()
+            for dep_el in root.findall(".//{*}dependency"):
+                gid = (dep_el.findtext("{*}groupId") or "").strip().lower()
+                aid = (dep_el.findtext("{*}artifactId") or "").strip().lower()
+                ver = (dep_el.findtext("{*}version") or "*").strip()
+                scope = (dep_el.findtext("{*}scope") or "").strip().lower()
+                if ver.startswith("${") and ver.endswith("}"):
+                    ver = props.get(ver[2:-1], "*")
+                if not aid:
+                    continue
+                coord = f"{gid}:{aid}" if gid else aid
+                key = ("Maven", coord, rel_str)
+                if key not in seen:
+                    seen.add(key)
+                    deps.append(
+                        DependencyItem(
+                            package=coord,
+                            version=ver or "*",
+                            ecosystem="Maven",
+                            manifest_path=rel_str,
+                            dev_only=scope == "test",
+                        )
+                    )
+
+        elif path.name in {"build.gradle", "build.gradle.kts"}:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for m in re.finditer(
+                r"(implementation|api|compileOnly|testImplementation)\s*\(?\s*['\"]([^:'\"]+):([^:'\"]+):([^'\"]+)['\"]",
+                text,
+            ):
+                scope, gid, aid, ver = m.groups()
+                coord = f"{gid.lower()}:{aid.lower()}"
+                key = ("Maven", coord, rel_str)
+                if key not in seen:
+                    seen.add(key)
+                    deps.append(
+                        DependencyItem(
+                            package=coord,
+                            version=ver.strip() or "*",
+                            ecosystem="Maven",
+                            manifest_path=rel_str,
+                            dev_only="test" in scope.lower(),
+                        )
+                    )
 
     return deps

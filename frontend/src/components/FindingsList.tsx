@@ -32,10 +32,11 @@ const VERDICT_META: Record<
 };
 
 const SEV_STYLE: Record<string, string> = {
-  CRITICAL: "text-rose-300 bg-rose-500/10 border-rose-500/30",
-  HIGH: "text-amber-300 bg-amber-500/10 border-amber-500/30",
-  MEDIUM: "text-sky-300 bg-sky-500/10 border-sky-500/30",
-  LOW: "text-slate-300 bg-slate-800 border-slate-700",
+  CRITICAL: "text-rose-200 bg-rose-500/15 border-rose-500/40",
+  HIGH: "text-amber-200 bg-amber-500/15 border-amber-500/40",
+  MEDIUM: "text-sky-200 bg-sky-500/15 border-sky-500/35",
+  LOW: "text-emerald-300 bg-emerald-500/10 border-emerald-500/30",
+  NONE: "text-slate-400 bg-slate-800/80 border-slate-700",
 };
 
 export const FindingsList: React.FC<FindingsListProps> = ({
@@ -131,11 +132,14 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                   </span>
                 </div>
                 <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                    SEV_STYLE[f.contract.severity] || SEV_STYLE.MEDIUM
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border tabular-nums ${
+                    SEV_STYLE[f.effective_threat || f.contract.severity] || SEV_STYLE.MEDIUM
                   }`}
+                  title={`Base CVSS ${f.contract.cvss_score} (${f.contract.severity}) -> Effective Threat: ${f.effective_threat}`}
                 >
-                  {f.contract.severity} {f.contract.cvss_score}
+                  {f.verdict === "REACHABLE"
+                    ? `${f.effective_threat} · ${f.contract.cvss_score}`
+                    : `${f.effective_threat} RISK`}
                 </span>
               </div>
 

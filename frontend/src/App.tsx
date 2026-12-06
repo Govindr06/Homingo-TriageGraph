@@ -18,7 +18,38 @@ import { PRGateSimulator } from "./components/PRGateSimulator";
 import { RemediationStudio } from "./components/RemediationStudio";
 import { ScanTargetModal } from "./components/ScanTargetModal";
 import { Z3ProofInspector } from "./components/Z3ProofInspector";
-import type { PatchProposal, ScanResult, TargetInfo, Verdict } from "./types";
+import type {
+  PatchProposal,
+  ScanResult,
+  TargetInfo,
+  ThreatLevel,
+  Verdict,
+} from "./types";
+
+function computeRepoThreat(
+  findings: ScanResult["findings"]
+): { threat_level: ThreatLevel; risk_score: number } {
+  const reachable = findings.filter((f) => f.verdict === "REACHABLE");
+  const mitigated = findings.filter((f) => f.verdict === "MITIGATED");
+  if (reachable.length === 0) {
+    const residual = Math.min(15, Math.round(mitigated.length * 2.5 * 10) / 10);
+    return {
+      threat_level: mitigated.length > 0 ? "LOW" : "NONE",
+      risk_score: residual,
+    };
+  }
+  const maxCvss = Math.max(...reachable.map((f) => f.contract.cvss_score));
+  const extra = reachable
+    .slice(1)
+    .reduce((acc, f) => acc + f.contract.cvss_score * 1.2, 0);
+  const riskScore = Math.min(100, Math.round((maxCvss * 8.5 + extra) * 10) / 10);
+  const sevs = new Set(reachable.map((f) => f.contract.severity));
+  let threatLevel: ThreatLevel = "LOW";
+  if (sevs.has("CRITICAL") || riskScore >= 85) threatLevel = "CRITICAL";
+  else if (sevs.has("HIGH") || riskScore >= 60) threatLevel = "HIGH";
+  else if (sevs.has("MEDIUM") || riskScore >= 35) threatLevel = "MEDIUM";
+  return { threat_level: threatLevel, risk_score: riskScore };
+}
 
 type CenterTab = "graph" | "proof" | "remediation" | "prgate" | "drift";
 
@@ -266,9 +297,18 @@ export function App() {
             : proposal.after_verdict === "UNREACHABLE"
             ? `Unreachable in production: 0 call paths from production entrypoints reach vulnerable \`${f.contract.package}\` symbols.`
             : f.impact_summary;
+        const effectiveThreat: ThreatLevel =
+          proposal.after_verdict === "REACHABLE"
+            ? f.contract.severity
+            : proposal.after_verdict === "MITIGATED"
+            ? f.contract.severity === "LOW"
+              ? "NONE"
+              : "LOW"
+            : "NONE";
         return {
           ...f,
           verdict: proposal.after_verdict,
+          effective_threat: effectiveThreat,
           proof: proposal.after_proof,
           impact_summary: impactSummary,
         };
@@ -288,6 +328,7 @@ export function App() {
       const noiseReductionPct =
         total > 0 ? Math.round((nonReachable / total) * 1000) / 10 : 0;
       const estimatedHoursSaved = Math.round(nonReachable * 2.5 * 10) / 10;
+      const { threat_level, risk_score } = computeRepoThreat(updatedFindings);
 
       const sinkId = `sink:${targetFinding.contract.cve_id}`;
       const newEdgeStatus =
@@ -361,6 +402,8 @@ export function App() {
           unreachable_count: unreachableCount,
           noise_reduction_pct: noiseReductionPct,
           estimated_hours_saved: estimatedHoursSaved,
+          threat_level,
+          risk_score,
         },
       };
     });

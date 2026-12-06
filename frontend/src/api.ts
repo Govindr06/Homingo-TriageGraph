@@ -129,7 +129,7 @@ export async function saveFileAndRescan(params: {
 
 export async function scanCustomCode(params: {
   project_name: string;
-  language: "python" | "typescript" | "javascript";
+  language: "python" | "typescript" | "javascript" | "go" | "java" | "rust";
   filename: string;
   code: string;
   package: string;
@@ -147,6 +147,28 @@ export async function scanCustomCode(params: {
     headers: buildHeaders(apiKey, model),
     body: JSON.stringify(body),
   }, 30000);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function scanPublicRepoUrl(params: {
+  repo_url: string;
+  branch?: string;
+  use_gemini?: boolean;
+  enable_live_osv?: boolean;
+  apiKey?: string;
+  model?: string;
+}): Promise<ScanResult> {
+  const { apiKey, model, ...body } = params;
+  const res = await fetchWithTimeout(
+    "/api/scan-repo-url",
+    {
+      method: "POST",
+      headers: buildHeaders(apiKey, model),
+      body: JSON.stringify(body),
+    },
+    50000
+  );
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -249,7 +271,7 @@ export async function fetchSourceFile(params: {
 }
 
 export async function fetchExport(params: {
-  fmt: "openvex" | "sarif" | "markdown" | "github-action";
+  fmt: "openvex" | "sarif" | "markdown" | "github-action" | "remediation-json";
   targetId: string;
   targetPath?: string;
 }): Promise<string> {

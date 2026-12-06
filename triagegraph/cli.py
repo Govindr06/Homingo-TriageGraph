@@ -15,6 +15,7 @@ from triagegraph.analyzer.env_parser import parse_scalar
 from triagegraph.engine import scan_repository
 from triagegraph.exporters.markdown_report import export_markdown
 from triagegraph.exporters.openvex import export_openvex
+from triagegraph.exporters.remediation_json import export_remediation_json
 from triagegraph.exporters.sarif import export_sarif
 
 
@@ -62,7 +63,7 @@ def main(argv: List[str] | None = None) -> int:
     scan_cmd.add_argument("--env", action="append", default=[], help="Override env flag, e.g. --env ENABLE_LEGACY_YAML_IMPORT=true")
     scan_cmd.add_argument(
         "--format",
-        choices=["table", "json", "sarif", "openvex", "markdown"],
+        choices=["table", "json", "sarif", "openvex", "markdown", "remediation-json"],
         default="table",
         help="Output format",
     )
@@ -98,6 +99,8 @@ def main(argv: List[str] | None = None) -> int:
         rendered = json.dumps(export_sarif(result), indent=2)
     elif args.format == "openvex":
         rendered = json.dumps(export_openvex(result), indent=2)
+    elif args.format == "remediation-json":
+        rendered = json.dumps(export_remediation_json(result), indent=2)
     else:
         rendered = export_markdown(result)
 

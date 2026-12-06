@@ -42,6 +42,32 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
   const [showSmt, setShowSmt] = useState(false);
   const { contract, proof } = finding;
 
+  const securityDangerSummary = useMemo(() => {
+    const pkg = contract.package.toLowerCase();
+    if (pkg === "jinja2") {
+      return "Unsanitized template injection enables Stored/Reflected XSS (<script>) and server-side Jinja2 expression evaluation exposing application objects.";
+    }
+    if (pkg === "lodash") {
+      return "Unsanitized _.template() compiles attacker-controlled JS expressions inside Node.js, exposing process.env secrets and arbitrary runtime execution.";
+    }
+    if (pkg === "pyyaml" || pkg === "gopkg.in/yaml.v2") {
+      return "Unsafe YAML deserialization allows arbitrary Python object instantiation / environment leakage or parser crashes via crafted YAML tags.";
+    }
+    if (pkg.includes("log4j")) {
+      return "Log4Shell (CVSS 10.0): untrusted ${jndi:...} strings logged by Log4j2 trigger outbound JNDI/LDAP lookups and remote class loading.";
+    }
+    if (pkg.includes("jackson")) {
+      return "Polymorphic Jackson deserialization with enableDefaultTyping() allows instantiating arbitrary gadget classes from JSON.";
+    }
+    if (pkg === "regex") {
+      return "Catastrophic backtracking (ReDoS) in unguarded Regex::new blocks worker threads with exponential CPU consumption.";
+    }
+    if (pkg === "requests" || pkg === "axios") {
+      return "Unvalidated outbound URLs enable Server-Side Request Forgery (SSRF) against internal cloud metadata or private VPC services.";
+    }
+    return contract.advisory_text;
+  }, [contract.package, contract.advisory_text]);
+
   const pocCurl = useMemo(() => {
     if (proof.solver_status !== "sat" || !proof.reachable_path) return null;
     const routeRaw = proof.reachable_path.entrypoint.route || "POST /";
@@ -50,17 +76,18 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
     const path = parts.length > 1 ? parts[1] : routeRaw;
     const lang = proof.reachable_path.entrypoint.language;
     const isJs = lang === "typescript" || lang === "javascript";
-    const port = isJs ? 3001 : 8080;
+    const port = isJs ? 3001 : lang === "go" ? 8090 : 8080;
     const baseUrl = `http://127.0.0.1:${port}${path}`;
 
     const pkg = contract.package.toLowerCase();
     const bashSq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
     // Python FastAPI routes use query parameters for scalar args (+ JSON body for dict payload)
-    if (!isJs) {
+    if (lang === "python") {
       if (pkg === "jinja2") {
+        // Tests both XSS (<script>) and server-side Jinja object introspection (cycler.__init__.__globals__ canary)
         const tpl =
-          "template_str=<script>alert(1)</script> Hello {{ customer_name }} ({{ 7*7 }})";
+          "template_str=<script>alert(document.domain)</script> {{ cycler.__init__.__globals__.os.name }}";
         const cust = "customer_name=Alice";
         return pocShell === "bash"
           ? `curl -s -G -X ${method} "${baseUrl}" \\\n  --data-urlencode ${bashSq(tpl)} \\\n  --data-urlencode ${bashSq(cust)}`
@@ -70,7 +97,7 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
         const paramName = path.includes("apply-manifest")
           ? "manifest_yaml"
           : "raw_yaml";
-        const yamlPayload = `${paramName}=!!python/object/apply:os.system [id]`;
+        const yamlPayload = `${paramName}=!!python/object/apply:os.getenv [PATH]`;
         return pocShell === "bash"
           ? `curl -s -G -X ${method} "${baseUrl}" \\\n  --data-urlencode ${bashSq(yamlPayload)}`
           : `curl.exe -s -G -X ${method} "${baseUrl}" --data-urlencode "${yamlPayload}"`;
@@ -80,11 +107,32 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
           ? "callback_url"
           : "target_url";
         const ssrfUrl = `${baseUrl}?${urlParam}=http://169.254.169.254/latest/meta-data/`;
-        const bodyJson = '{"event":"ping"}';
+        const bodyJson = '{"event":"ssrf-canary"}';
         return pocShell === "bash"
           ? `curl -s -X ${method} "${ssrfUrl}" \\\n  -H "Content-Type: application/json" \\\n  -d ${bashSq(bodyJson)}`
           : `'${bodyJson}' | curl.exe -s -X ${method} "${ssrfUrl}" -H "Content-Type: application/json" -d "@-"`;
       }
+    }
+
+    if (lang === "java" && pkg.includes("log4j")) {
+      const payload = "userPayload=${jndi:ldap://127.0.0.1:1389/triagegraph-canary}";
+      return pocShell === "bash"
+        ? `curl -s -G -X ${method} "${baseUrl}" \\\n  --data-urlencode ${bashSq(payload)}`
+        : `curl.exe -s -G -X ${method} "${baseUrl}" --data-urlencode "${payload}"`;
+    }
+
+    if (lang === "go" && pkg.includes("yaml")) {
+      const yamlForm = "yaml_payload=!!str canary_probe";
+      return pocShell === "bash"
+        ? `curl -s -X ${method} "${baseUrl}" \\\n  --data-urlencode ${bashSq(yamlForm)}`
+        : `curl.exe -s -X ${method} "${baseUrl}" --data-urlencode "${yamlForm}"`;
+    }
+
+    if (lang === "rust" && pkg === "regex") {
+      const redosPayload = JSON.stringify({ pattern: "^(a+)+$" });
+      return pocShell === "bash"
+        ? `curl -s -X ${method} "${baseUrl}" \\\n  -H "Content-Type: application/json" \\\n  -d ${bashSq(redosPayload)}`
+        : `'${redosPayload}' | curl.exe -s -X ${method} "${baseUrl}" -H "Content-Type: application/json" -d "@-"`;
     }
 
     let samplePayload: Record<string, unknown> = { input: "<untrusted_payload>" };
@@ -92,8 +140,9 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
       if (path.includes("merge")) {
         samplePayload = { __proto__: { polluted: true } };
       } else {
+        // Non-destructive probe showing Node.js runtime & env exposure via _.template
         samplePayload = {
-          layout: "Hello <%= tenant %> (${7*7})",
+          layout: "node=${process.version};platform=${process.platform};envKeys=${Object.keys(process.env).length}",
           tenant: "demo",
         };
       }
@@ -103,7 +152,7 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
         event: {},
       };
     } else if (pkg === "handlebars") {
-      samplePayload = { template: "{{#with this}}{{7*7}}{{/with}}" };
+      samplePayload = { template: "{{#with this}}{{constructor.name}}{{/with}}" };
     }
 
     const jsonStr = JSON.stringify(samplePayload);
@@ -261,7 +310,7 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
                 <div className="px-3 py-2 border-b border-rose-500/20 flex flex-wrap items-center justify-between gap-2 bg-rose-950/20">
                   <div className="flex items-center gap-2 text-[11px] font-mono text-rose-200">
                     <Terminal className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                    Reproducible Proof-of-Concept (From Z3 Witness)
+                    Security Verification Probe (Benign Non-Destructive PoC)
                   </div>
                   <div className="flex items-center gap-1.5">
                     <div
@@ -309,6 +358,10 @@ export const Z3ProofInspector: React.FC<Z3ProofInspectorProps> = ({ finding }) =
                 <pre className="p-3 text-[11px] font-mono text-rose-100 overflow-x-auto leading-5">
                   {pocCurl}
                 </pre>
+                <div className="px-3 py-2 border-t border-rose-500/20 bg-rose-950/15 text-[11px] text-rose-200/85">
+                  <strong className="font-semibold text-rose-200">Security Impact:</strong>{" "}
+                  {securityDangerSummary}
+                </div>
               </div>
             )}
           </div>

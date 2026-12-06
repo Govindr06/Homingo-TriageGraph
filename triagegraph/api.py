@@ -16,9 +16,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from triagegraph import load_dotenv_if_present
-from triagegraph.engine import scan_custom_snippet, scan_repository
+from triagegraph.engine import scan_custom_snippet, scan_public_git_repo, scan_repository
 from triagegraph.exporters.markdown_report import export_markdown
 from triagegraph.exporters.openvex import export_openvex
+from triagegraph.exporters.remediation_json import export_remediation_json
 from triagegraph.exporters.sarif import export_sarif
 from triagegraph.models import (
     CopilotChatRequest,
@@ -27,6 +28,7 @@ from triagegraph.models import (
     PRGateRequest,
     PRGateResult,
     PatchProposal,
+    RepoUrlScanRequest,
     ScanResult,
     SimulateEnvRequest,
 )
@@ -54,6 +56,18 @@ BUILTIN_TARGETS: Dict[str, Dict[str, str]] = {
         "name": "CloudOps Gateway (K8s Deployment Service)",
         "description": "Kubernetes manifest applicator & cluster webhook notifier.",
         "path": str(DEMO_REPOS_DIR / "cloudops_gateway"),
+    },
+    "payments_go_service": {
+        "id": "payments_go_service",
+        "name": "Payments Go + Rust Edge (Go Gin + Rust Regex)",
+        "description": "Polyglot Go Gin & Rust microservice showcasing YAML, JWT, and ReDoS reachability.",
+        "path": str(DEMO_REPOS_DIR / "payments_go_service"),
+    },
+    "enterprise_java_portal": {
+        "id": "enterprise_java_portal",
+        "name": "Enterprise Java Portal (Spring Boot + Log4Shell)",
+        "description": "Java Maven service demonstrating Log4Shell (CVE-2021-44228) & Jackson/Spring4Shell proofs.",
+        "path": str(DEMO_REPOS_DIR / "enterprise_java_portal"),
     },
 }
 
@@ -284,6 +298,36 @@ def scan_custom(
     return result
 
 
+@app.post("/api/scan-repo-url", response_model=ScanResult)
+def scan_repo_url(
+    req: RepoUrlScanRequest,
+    x_gemini_api_key: Optional[str] = Header(default=None),
+    x_gemini_model: Optional[str] = Header(default=None),
+) -> ScanResult:
+    """Shallow-clone a public Git repository URL and run full multi-language AST + Z3 scan."""
+    slug = re.sub(r"[^a-z0-9-]+", "-", req.repo_url.rstrip("/").split("/")[-1].removesuffix(".git").lower()).strip("-")[:24] or "repo"
+    safe_id = f"git-{slug}"
+    tmp_base = Path(tempfile.gettempdir()) / "triagegraph_git" / safe_id
+    try:
+        result, ws = scan_public_git_repo(
+            repo_url=req.repo_url,
+            workspace_dir=tmp_base,
+            branch=req.branch,
+            api_key=x_gemini_api_key,
+            use_gemini=req.use_gemini,
+            enable_live_osv=req.enable_live_osv,
+            gemini_model=x_gemini_model,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    _CUSTOM_WORKSPACES[safe_id] = ws
+    _LAST_SCANS[safe_id] = result
+    return result
+
+
 @app.post("/api/findings/{finding_id}/patch", response_model=PatchProposal)
 def synthesize_and_verify_patch(
     finding_id: str,
@@ -417,6 +461,8 @@ def export_report(
         return JSONResponse(content=export_openvex(scan))
     if fmt == "sarif":
         return JSONResponse(content=export_sarif(scan))
+    if fmt == "remediation-json":
+        return JSONResponse(content=export_remediation_json(scan))
     if fmt == "markdown":
         return PlainTextResponse(export_markdown(scan))
     raise HTTPException(status_code=400, detail=f"Unsupported export format: {fmt}")

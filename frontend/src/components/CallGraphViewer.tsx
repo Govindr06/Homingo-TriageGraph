@@ -38,6 +38,7 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
   onGoToFix,
 }) => {
   const [zoom, setZoom] = useState(1);
+  const [scopeMode, setScopeMode] = useState<"active" | "all">("active");
   const [sourceCache, setSourceCache] = useState<Record<string, string>>({});
   const sourceCacheRef = useRef<Record<string, string>>({});
   sourceCacheRef.current = sourceCache;
@@ -78,9 +79,33 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
     };
   }, [activeFile, scan.scan_id, targetId, customTargetPath]);
 
+  // Highlighted node & edge IDs for currently selected finding
+  const highlightedIds = useMemo(() => {
+    const nodeSet = new Set<string>();
+    const edgePairSet = new Set<string>();
+    const sinkId = `sink:${finding.contract.cve_id}`;
+    nodeSet.add(sinkId);
+    if (activePath) {
+      nodeSet.add(activePath.entrypoint.id);
+      let prev = activePath.entrypoint.id;
+      activePath.edges.forEach((e, idx) => {
+        const tgt = idx === activePath.edges.length - 1 ? sinkId : e.callee_id || `fn:${e.callee_symbol}`;
+        nodeSet.add(tgt);
+        edgePairSet.add(`${prev}->${tgt}`);
+        prev = tgt;
+      });
+    }
+    return { nodeSet, edgePairSet };
+  }, [finding.contract.cve_id, activePath]);
+
   const { nodes, edges, width, height } = useMemo(() => {
-    const rawNodes = scan.graph_nodes;
-    const rawEdges = scan.graph_edges;
+    const useActiveOnly = scopeMode === "active" && activePath !== null;
+    const rawNodes = useActiveOnly
+      ? scan.graph_nodes.filter((n) => highlightedIds.nodeSet.has(n.id))
+      : scan.graph_nodes;
+    const rawEdges = useActiveOnly
+      ? scan.graph_edges.filter((e) => highlightedIds.edgePairSet.has(`${e.source}->${e.target}`))
+      : scan.graph_edges;
 
     // Assign topological columns: entrypoints (0) -> internal functions (1) -> sinks (2)
     const cols: Record<number, GraphNodeDTO[]> = { 0: [], 1: [], 2: [] };
@@ -91,10 +116,10 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
     }
 
     const colX: Record<number, number> =
-      cols[1].length > 0 ? { 0: 140, 1: 450, 2: 760 } : { 0: 180, 1: 450, 2: 690 };
-    const rowGap = 92;
-    const maxRows = Math.max(cols[0].length, cols[1].length, cols[2].length, 3);
-    const totalH = Math.max(360, maxRows * rowGap + 60);
+      cols[1].length > 0 ? { 0: 145, 1: 470, 2: 795 } : { 0: 210, 1: 470, 2: 730 };
+    const rowGap = 96;
+    const maxRows = Math.max(cols[0].length, cols[1].length, cols[2].length, 2);
+    const totalH = Math.max(useActiveOnly ? 260 : 360, maxRows * rowGap + 72);
     const totalW = 940;
 
     const positioned: Record<string, PositionedNode> = {};
@@ -117,26 +142,7 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
       width: totalW,
       height: totalH,
     };
-  }, [scan.graph_nodes, scan.graph_edges]);
-
-  // Highlighted node & edge IDs for currently selected finding
-  const highlightedIds = useMemo(() => {
-    const nodeSet = new Set<string>();
-    const edgePairSet = new Set<string>();
-    const sinkId = `sink:${finding.contract.cve_id}`;
-    nodeSet.add(sinkId);
-    if (activePath) {
-      nodeSet.add(activePath.entrypoint.id);
-      let prev = activePath.entrypoint.id;
-      activePath.edges.forEach((e, idx) => {
-        const tgt = idx === activePath.edges.length - 1 ? sinkId : e.callee_id || `fn:${e.callee_symbol}`;
-        nodeSet.add(tgt);
-        edgePairSet.add(`${prev}->${tgt}`);
-        prev = tgt;
-      });
-    }
-    return { nodeSet, edgePairSet };
-  }, [finding.contract.cve_id, activePath]);
+  }, [scan.graph_nodes, scan.graph_edges, scopeMode, activePath, highlightedIds]);
 
   const currentSource = activeFile
     ? patchedFiles?.[activeFile] ?? sourceCache[`${scan.scan_id}:${activeFile}`]
@@ -146,48 +152,79 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
     <div className="space-y-4">
       {/* Interactive SVG Call Graph Canvas */}
       <div className="bg-[#070b16] border border-slate-800/90 rounded-2xl overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-slate-900/50">
+        <div className="px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-[#0b1222]">
           <div className="flex items-center gap-2">
-            <GitBranch className="h-4 w-4 text-cyan-400" />
-            <span className="text-xs font-semibold text-slate-200">
-              Production AST Call Graph &amp; Guard Topology
+            <GitBranch className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+            <span className="text-xs font-semibold text-slate-100">
+              Attack-Surface Call Graph
             </span>
             <span className="text-[11px] font-mono text-slate-400">
-              ({Object.keys(nodes).length} nodes · {edges.length} edges)
+              {Object.keys(nodes).length} nodes · {edges.length} edges
             </span>
           </div>
-          <div className="flex items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <div
+              role="group"
+              aria-label="Call graph scope"
+              className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 font-mono text-[10px]"
+            >
+              <button
+                type="button"
+                onClick={() => setScopeMode("active")}
+                className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                  scopeMode === "active"
+                    ? "bg-cyan-500/20 text-cyan-300 font-semibold"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Active CVE
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeMode("all")}
+                className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                  scopeMode === "all"
+                    ? "bg-cyan-500/20 text-cyan-300 font-semibold"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Full Repo
+              </button>
+            </div>
             <span className="flex items-center gap-1 text-rose-300">
-              <span className="h-2 w-2 rounded-full bg-rose-500" /> SAT Path
+              <span className="h-2 w-2 rounded-full bg-rose-500" /> SAT
             </span>
             <span className="flex items-center gap-1 text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" /> Guarded UNSAT
+              <span className="h-2 w-2 rounded-full bg-emerald-500" /> UNSAT
             </span>
-            <div className="flex items-center border border-slate-700 rounded-lg ml-2 overflow-hidden">
+            <div className="flex items-center border border-slate-700 rounded-lg overflow-hidden">
               <button
                 onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.1).toFixed(2))))}
                 className="p-1 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                aria-label="Zoom out"
                 title="Zoom out"
               >
-                <ZoomOut className="h-3.5 w-3.5" />
+                <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-              <span className="px-2 font-mono text-slate-300">{Math.round(zoom * 100)}%</span>
+              <span className="px-2 font-mono text-slate-300 tabular-nums">{Math.round(zoom * 100)}%</span>
               <button
                 onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}
                 className="p-1 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                aria-label="Zoom in"
                 title="Zoom in"
               >
-                <ZoomIn className="h-3.5 w-3.5" />
+                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <button
                 onClick={() => setExpandedGraph((v) => !v)}
                 className="p-1 hover:bg-slate-800 text-slate-300 border-l border-slate-700 cursor-pointer"
+                aria-label="Toggle graph height"
                 title="Toggle height"
               >
                 {expandedGraph ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -195,8 +232,8 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
         </div>
 
         <div
-          className={`overflow-auto bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:18px_18px] ${
-            expandedGraph ? "h-[520px]" : "h-[340px]"
+          className={`overflow-auto bg-[#050811] bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:20px_20px] ${
+            expandedGraph ? "h-[500px]" : "h-[310px]"
           }`}
         >
           <svg
@@ -206,6 +243,13 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
             className="mx-auto"
           >
             <defs>
+              <filter id="glow-rose" x="-20%" y="-20%" width="140%" height="140%">
+                <feGaussianBlur stdDeviation="2.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
               <marker
                 id="arrow-rose"
                 markerWidth="8"
@@ -239,13 +283,15 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
             </defs>
 
             {/* Column Headers */}
-            <text x={140} y={24} textAnchor="middle" fill="#64748b" fontSize="11" fontFamily="monospace">
+            <text x={Object.values(nodes).some((n) => n.col === 1) ? 145 : 210} y={24} textAnchor="middle" fill="#64748b" fontSize="10" fontWeight="600" fontFamily="monospace">
               PRODUCTION ENTRYPOINTS
             </text>
-            <text x={450} y={24} textAnchor="middle" fill="#64748b" fontSize="11" fontFamily="monospace">
-              SERVICES &amp; HANDLERS
-            </text>
-            <text x={760} y={24} textAnchor="middle" fill="#64748b" fontSize="11" fontFamily="monospace">
+            {Object.values(nodes).some((n) => n.col === 1) && (
+              <text x={470} y={24} textAnchor="middle" fill="#64748b" fontSize="10" fontWeight="600" fontFamily="monospace">
+                SERVICES &amp; HANDLERS
+              </text>
+            )}
+            <text x={Object.values(nodes).some((n) => n.col === 1) ? 795 : 730} y={24} textAnchor="middle" fill="#64748b" fontSize="10" fontWeight="600" fontFamily="monospace">
               CVE SINKS
             </text>
 
@@ -254,9 +300,9 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
               const src = nodes[e.source];
               const tgt = nodes[e.target];
               if (!src || !tgt) return null;
-              const x1 = src.x + 108;
+              const x1 = src.x + 114;
               const y1 = src.y;
-              const x2 = tgt.x - 108;
+              const x2 = tgt.x - 114;
               const y2 = tgt.y;
               const dx = (x2 - x1) * 0.5;
               const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
@@ -276,15 +322,19 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
                   : "url(#arrow-slate)";
 
               const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2 - 8;
+              const midY = (y1 + y2) / 2 - 10;
+              const rawGuard = e.guards[0] || "";
+              const guardShort =
+                rawGuard.length > 22 ? `${rawGuard.slice(0, 20)}…` : rawGuard || "GUARDED";
 
               return (
-                <g key={e.id} opacity={isFocused ? 1 : 0.42}>
+                <g key={e.id} opacity={isFocused || scopeMode === "active" ? 1 : 0.35}>
                   <path
                     d={pathD}
                     fill="none"
                     stroke={stroke}
                     strokeWidth={isFocused ? 2.8 : 1.6}
+                    filter={e.status === "reachable" && isFocused ? "url(#glow-rose)" : undefined}
                     className={e.status === "reachable" && isFocused ? "animate-attack-flow" : undefined}
                     strokeDasharray={
                       e.status === "mitigated"
@@ -298,12 +348,12 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
                   {e.guards.length > 0 && (
                     <g transform={`translate(${midX}, ${midY})`}>
                       <rect
-                        x={-58}
+                        x={-68}
                         y={-10}
-                        width={116}
+                        width={136}
                         height={18}
-                        rx={5}
-                        fill="#064e3b"
+                        rx={9}
+                        fill="#052e22"
                         stroke="#10b981"
                         strokeWidth={1}
                       />
@@ -314,7 +364,7 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
                         fontSize="9"
                         fontFamily="monospace"
                       >
-                        LOCKED BY GUARD
+                        ✓ {guardShort}
                       </text>
                     </g>
                   )}
@@ -322,37 +372,41 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
               );
             })}
 
-            {/* Nodes */}
+            {/* Layered Node Cards */}
             {Object.values(nodes).map((n) => {
               const isFocused = highlightedIds.nodeSet.has(n.id);
-              const fill =
-                n.kind === "sink"
-                  ? n.verdict === "REACHABLE"
-                    ? "#3b0a18"
-                    : n.verdict === "MITIGATED"
-                    ? "#052e22"
-                    : "#0f172a"
-                  : n.kind === "entrypoint"
-                  ? "#0c1c33"
-                  : "#111827";
-              const border =
+              const accent =
                 n.kind === "sink"
                   ? n.verdict === "REACHABLE"
                     ? "#f43f5e"
                     : n.verdict === "MITIGATED"
                     ? "#10b981"
-                    : "#475569"
-                  : isFocused
+                    : "#64748b"
+                  : n.kind === "entrypoint"
                   ? "#22d3ee"
-                  : "#334155";
+                  : "#818cf8";
+              const fill =
+                n.kind === "sink"
+                  ? n.verdict === "REACHABLE"
+                    ? "#230813"
+                    : n.verdict === "MITIGATED"
+                    ? "#04231a"
+                    : "#0f172a"
+                  : "#0c1426";
 
               const lines = n.label.split("\n");
+              const langTag = n.language
+                ? n.language.slice(0, 4).toUpperCase()
+                : n.kind === "sink"
+                ? n.verdict || "SINK"
+                : "FN";
+
               return (
                 <g
                   key={n.id}
                   transform={`translate(${n.x}, ${n.y})`}
                   className="cursor-pointer"
-                  opacity={isFocused || n.kind === "sink" ? 1 : 0.72}
+                  opacity={isFocused || scopeMode === "active" || n.kind === "sink" ? 1 : 0.65}
                   onClick={() => {
                     const fid = n.meta?.finding_id;
                     if (typeof fid === "string") {
@@ -364,46 +418,52 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
                   }}
                 >
                   <rect
-                    x={-106}
-                    y={-27}
-                    width={212}
-                    height={54}
-                    rx={10}
+                    x={-112}
+                    y={-30}
+                    width={224}
+                    height={60}
+                    rx={12}
                     fill={fill}
-                    stroke={border}
-                    strokeWidth={isFocused ? 2.2 : 1.3}
+                    stroke={isFocused ? accent : "#334155"}
+                    strokeWidth={isFocused ? 2.2 : 1.2}
                   />
+                  {/* Left Accent Strip */}
+                  <rect x={-112} y={-22} width={4} height={44} rx={2} fill={accent} />
+                  {/* Connection Ports */}
+                  {n.col > 0 && <circle cx={-112} cy={0} r={3.5} fill={accent} />}
+                  {n.col < 2 && <circle cx={112} cy={0} r={3.5} fill={accent} />}
+
+                  {/* Tag Chip */}
+                  <rect x={60} y={-24} width={44} height={14} rx={4} fill="#050811" stroke="#334155" strokeWidth={0.8} />
+                  <text x={82} y={-14} textAnchor="middle" fill={accent} fontSize="8" fontWeight="700" fontFamily="monospace">
+                    {langTag}
+                  </text>
+
                   <text
-                    textAnchor="middle"
-                    y={lines.length > 1 ? -4 : 1}
+                    x={-98}
+                    y={-7}
+                    textAnchor="start"
                     fill="#f8fafc"
                     fontSize="11"
                     fontWeight="600"
                     fontFamily="monospace"
                   >
-                    {lines[0].length > 26 ? `${lines[0].slice(0, 24)}…` : lines[0]}
+                    {lines[0].length > 21 ? `${lines[0].slice(0, 19)}…` : lines[0]}
                   </text>
-                  {lines[1] ? (
-                    <text
-                      textAnchor="middle"
-                      y={13}
-                      fill="#94a3b8"
-                      fontSize="10"
-                      fontFamily="monospace"
-                    >
-                      {lines[1]}
-                    </text>
-                  ) : n.file_path ? (
-                    <text
-                      textAnchor="middle"
-                      y={16}
-                      fill="#64748b"
-                      fontSize="9"
-                      fontFamily="monospace"
-                    >
-                      {n.file_path}:{n.line}
-                    </text>
-                  ) : null}
+                  <text
+                    x={-98}
+                    y={14}
+                    textAnchor="start"
+                    fill="#94a3b8"
+                    fontSize="9.5"
+                    fontFamily="monospace"
+                  >
+                    {lines[1]
+                      ? lines[1]
+                      : n.file_path
+                      ? `${n.file_path.slice(-24)}:${n.line}`
+                      : n.kind}
+                  </text>
                 </g>
               );
             })}
