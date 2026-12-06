@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Cpu, GitBranch, GitPullRequest, KeyRound, Sliders, Wrench, X } from "lucide-react";
-import { fetchHealth, fetchTargets, runScan, simulateEnv } from "./api";
+import {
+  fetchHealth,
+  fetchTargets,
+  runScan,
+  saveFileAndRescan,
+  simulateEnv,
+} from "./api";
 import { CallGraphViewer } from "./components/CallGraphViewer";
 import { ConfigDriftSim } from "./components/ConfigDriftSim";
 import { CopilotChat } from "./components/CopilotChat";
@@ -12,7 +18,7 @@ import { PRGateSimulator } from "./components/PRGateSimulator";
 import { RemediationStudio } from "./components/RemediationStudio";
 import { ScanTargetModal } from "./components/ScanTargetModal";
 import { Z3ProofInspector } from "./components/Z3ProofInspector";
-import type { ScanResult, TargetInfo, Verdict } from "./types";
+import type { PatchProposal, ScanResult, TargetInfo, Verdict } from "./types";
 
 type CenterTab = "graph" | "proof" | "remediation" | "prgate" | "drift";
 
@@ -32,9 +38,15 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [geminiKey, setGeminiKey] = useState("");
+  const [geminiEnvConfigured, setGeminiEnvConfigured] = useState(false);
   const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
   const geminiModelRef = useRef(geminiModel);
   geminiModelRef.current = geminiModel;
+  const [proposalsByFindingId, setProposalsByFindingId] = useState<
+    Record<string, PatchProposal>
+  >({});
+  const [patchedFiles, setPatchedFiles] = useState<Record<string, string>>({});
+  const [savedFiles, setSavedFiles] = useState<Record<string, boolean>>({});
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -69,6 +81,9 @@ export function App() {
         setScan(res);
         setBaselineScan(res);
         setEnvOverrides({});
+        setProposalsByFindingId({});
+        setPatchedFiles({});
+        setSavedFiles({});
         setSelectedFindingId((prev) =>
           prev && res.findings.some((f) => f.id === prev)
             ? prev
@@ -90,6 +105,7 @@ export function App() {
     executeScan("finpay_core", "", "", undefined, false).then(() => {
       fetchHealth()
         .then((h) => {
+          setGeminiEnvConfigured(Boolean(h.gemini_env_configured));
           if (h.gemini_env_configured) {
             executeScan("finpay_core", "", "", undefined, true);
           }
@@ -116,6 +132,7 @@ export function App() {
         targetId: selectedTargetId,
         targetPath: customTargetPath || undefined,
         envOverrides: nextOverrides,
+        fileOverrides: patchedFiles,
       });
       setScan(res);
     } catch (e) {
@@ -127,6 +144,23 @@ export function App() {
 
   const handleResetEnv = async () => {
     setEnvOverrides({});
+    if (Object.keys(patchedFiles).length > 0) {
+      setLoading(true);
+      try {
+        const res = await simulateEnv({
+          targetId: selectedTargetId,
+          targetPath: customTargetPath || undefined,
+          envOverrides: {},
+          fileOverrides: patchedFiles,
+        });
+        setScan(res);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Reset failed");
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     if (baselineScan) {
       setScan(baselineScan);
     } else {
@@ -134,10 +168,213 @@ export function App() {
     }
   };
 
+  const handleReverify = async () => {
+    if (
+      Object.keys(patchedFiles).length > 0 ||
+      Object.keys(envOverrides).length > 0
+    ) {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await simulateEnv({
+          targetId: selectedTargetId,
+          targetPath: customTargetPath || undefined,
+          envOverrides,
+          fileOverrides: patchedFiles,
+        });
+        setScan(res);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Re-verification failed");
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+    executeScan(selectedTargetId, customTargetPath, geminiKey);
+  };
+
+  const handleSaveFile = async (filePath: string, content: string) => {
+    setError(null);
+    const res = await saveFileAndRescan({
+      targetId: selectedTargetId,
+      targetPath: customTargetPath || undefined,
+      filePath,
+      content,
+      envOverrides,
+      fileOverrides: patchedFiles,
+      apiKey: geminiKey,
+      model: geminiModel,
+    });
+    setScan(res);
+    if (Object.keys(envOverrides).length === 0 && Object.keys(patchedFiles).length <= 1) {
+      setBaselineScan(res);
+    }
+    setPatchedFiles((prev) => {
+      const next = { ...prev };
+      delete next[filePath];
+      return next;
+    });
+    setSavedFiles((prev) => ({ ...prev, [filePath]: true }));
+    setProposalsByFindingId((prev) => {
+      const next = { ...prev };
+      for (const f of res.findings) {
+        const existing = next[f.id];
+        if (existing && existing.file_path === filePath) {
+          next[f.id] = {
+            ...existing,
+            patched_code: content,
+            after_verdict: f.verdict,
+            after_proof: f.proof,
+            verified_mitigated: f.verdict !== "REACHABLE",
+          };
+        }
+      }
+      return next;
+    });
+  };
+
+  const handlePatchVerified = useCallback((proposal: PatchProposal) => {
+    setProposalsByFindingId((prev) => ({
+      ...prev,
+      [proposal.finding_id]: proposal,
+    }));
+
+    if (!proposal.verified_mitigated) {
+      return;
+    }
+
+    setPatchedFiles((prev) => ({
+      ...prev,
+      [proposal.file_path]: proposal.patched_code,
+    }));
+
+    setScan((prev) => {
+      if (!prev) return prev;
+      const targetFinding = prev.findings.find(
+        (f) => f.id === proposal.finding_id
+      );
+      if (!targetFinding) return prev;
+
+      const updatedFindings = prev.findings.map((f) => {
+        if (f.id !== proposal.finding_id) return f;
+        const reason =
+          proposal.after_proof.blocking_reasons[0] ||
+          "Patched guard/configuration";
+        const impactSummary =
+          proposal.after_verdict === "MITIGATED"
+            ? `Static path exists for \`${f.contract.package}\`, but Z3 proved exploitation UNSAT (${reason}).`
+            : proposal.after_verdict === "UNREACHABLE"
+            ? `Unreachable in production: 0 call paths from production entrypoints reach vulnerable \`${f.contract.package}\` symbols.`
+            : f.impact_summary;
+        return {
+          ...f,
+          verdict: proposal.after_verdict,
+          proof: proposal.after_proof,
+          impact_summary: impactSummary,
+        };
+      });
+
+      const total = updatedFindings.length;
+      const reachableCount = updatedFindings.filter(
+        (f) => f.verdict === "REACHABLE"
+      ).length;
+      const mitigatedCount = updatedFindings.filter(
+        (f) => f.verdict === "MITIGATED"
+      ).length;
+      const unreachableCount = updatedFindings.filter(
+        (f) => f.verdict === "UNREACHABLE"
+      ).length;
+      const nonReachable = mitigatedCount + unreachableCount;
+      const noiseReductionPct =
+        total > 0 ? Math.round((nonReachable / total) * 1000) / 10 : 0;
+      const estimatedHoursSaved = Math.round(nonReachable * 2.5 * 10) / 10;
+
+      const sinkId = `sink:${targetFinding.contract.cve_id}`;
+      const newEdgeStatus =
+        proposal.after_verdict === "MITIGATED"
+          ? "mitigated"
+          : proposal.after_verdict === "UNREACHABLE"
+          ? "neutral"
+          : "reachable";
+
+      const pathEdgeIds = new Set<string>();
+      const afterEdgeGuards = new Map<string, string[]>();
+      const oldPath = targetFinding.proof.reachable_path;
+      if (oldPath) {
+        let prevId = oldPath.entrypoint.id;
+        oldPath.edges.forEach((edge, idx) => {
+          const isLast = idx === oldPath.edges.length - 1;
+          const targetId = isLast
+            ? sinkId
+            : edge.callee_id || `fn:${edge.callee_symbol}`;
+          pathEdgeIds.add(`${prevId}->${targetId}@${edge.line}`);
+          prevId = targetId;
+        });
+      }
+      const afterPath = proposal.after_proof.reachable_path;
+      if (afterPath) {
+        let prevId = afterPath.entrypoint.id;
+        afterPath.edges.forEach((edge, idx) => {
+          const isLast = idx === afterPath.edges.length - 1;
+          const targetId = isLast
+            ? sinkId
+            : edge.callee_id || `fn:${edge.callee_symbol}`;
+          const eid = `${prevId}->${targetId}@${edge.line}`;
+          pathEdgeIds.add(eid);
+          afterEdgeGuards.set(
+            eid,
+            edge.guards.map((g) => g.label).filter(Boolean)
+          );
+          prevId = targetId;
+        });
+      }
+
+      const updatedNodes = prev.graph_nodes.map((node) =>
+        node.id === sinkId
+          ? { ...node, verdict: proposal.after_verdict }
+          : node
+      );
+      const updatedEdges = prev.graph_edges.map((edge) => {
+        if (pathEdgeIds.has(edge.id) || edge.target === sinkId) {
+          const updatedGuards = afterEdgeGuards.get(edge.id);
+          return {
+            ...edge,
+            status: newEdgeStatus as "reachable" | "mitigated" | "neutral",
+            guards:
+              updatedGuards && updatedGuards.length > 0
+                ? updatedGuards
+                : edge.guards,
+          };
+        }
+        return edge;
+      });
+
+      return {
+        ...prev,
+        findings: updatedFindings,
+        graph_nodes: updatedNodes,
+        graph_edges: updatedEdges,
+        metrics: {
+          ...prev.metrics,
+          reachable_count: reachableCount,
+          mitigated_count: mitigatedCount,
+          unreachable_count: unreachableCount,
+          noise_reduction_pct: noiseReductionPct,
+          estimated_hours_saved: estimatedHoursSaved,
+        },
+      };
+    });
+  }, []);
+
   const activeFinding =
     scan?.findings.find((f) => f.id === selectedFindingId) ||
     scan?.findings[0] ||
     null;
+
+  const nextReachableFinding =
+    scan?.findings.find(
+      (f) => f.verdict === "REACHABLE" && f.id !== activeFinding?.id
+    ) || null;
 
   return (
     <div className="min-h-screen bg-[#060913] bg-[radial-gradient(ellipse_at_top,_rgba(34,211,238,0.08),transparent_55%)] text-slate-100 flex flex-col">
@@ -148,10 +385,12 @@ export function App() {
         scan={scan}
         loading={loading}
         hasEnvOverrides={Object.keys(envOverrides).length > 0}
+        unsavedPatchCount={Object.keys(patchedFiles).length}
         geminiKeySet={Boolean(geminiKey.trim())}
+        geminiEnvConfigured={geminiEnvConfigured}
         geminiModel={geminiModel}
         onSelectTarget={handleSelectTarget}
-        onRescan={() => executeScan(selectedTargetId, customTargetPath, geminiKey)}
+        onRescan={handleReverify}
         onOpenScanModal={() => setScanModalOpen(true)}
         onOpenExportModal={() => setExportModalOpen(true)}
         onOpenSettingsModal={() => setSettingsOpen(true)}
@@ -193,32 +432,42 @@ export function App() {
               </div>
 
             {/* Center Workbench */}
-            <section className="xl:col-span-6 space-y-4">
+            <section className="xl:col-span-6 space-y-3 min-w-0">
               {/* Active Finding Header + Tabs */}
-              <div className="bg-[#0a1020] border border-slate-800/80 rounded-2xl p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-mono font-bold text-white">
-                        {activeFinding.contract.cve_id}
-                      </span>
-                      <span className="text-xs font-mono text-cyan-300">
-                        {activeFinding.contract.package}@{activeFinding.installed_version || "*"}
-                      </span>
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
-                        {activeFinding.contract.cwe_id}
-                      </span>
-                    </div>
-                    <h2 className="text-sm font-semibold text-slate-200 mt-1">
-                      {activeFinding.contract.title}
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-1">
-                      {activeFinding.impact_summary}
-                    </p>
+              <div className="bg-[#0a1020] border border-slate-800/80 rounded-2xl p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
+                    <span className="text-sm font-mono font-bold text-white">
+                      {activeFinding.contract.cve_id}
+                    </span>
+                    <span className="text-xs font-mono text-cyan-300">
+                      {activeFinding.contract.package}@{activeFinding.installed_version || "*"}
+                    </span>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                      {activeFinding.contract.cwe_id}
+                    </span>
                   </div>
+                  <span
+                    className={`text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full border ${
+                      activeFinding.verdict === "REACHABLE"
+                        ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                        : activeFinding.verdict === "MITIGATED"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                        : "bg-slate-800 text-slate-300 border-slate-700"
+                    }`}
+                  >
+                    {activeFinding.verdict}
+                  </span>
                 </div>
+                <h2 className="text-xs sm:text-sm font-medium text-slate-300 mt-1.5 truncate">
+                  {activeFinding.contract.title}
+                </h2>
 
-                <div className="flex flex-wrap gap-1.5 mt-3 pt-3 border-t border-slate-800/80">
+                <div
+                  role="tablist"
+                  aria-label="Finding Analysis Views"
+                  className="flex gap-1.5 mt-3 pt-2.5 border-t border-slate-800/80 overflow-x-auto whitespace-nowrap"
+                >
                   {[
                     { id: "graph", label: "Call Graph & Code", icon: GitBranch },
                     { id: "proof", label: "Z3 Proof & PoC", icon: Cpu },
@@ -231,14 +480,16 @@ export function App() {
                     return (
                       <button
                         key={tab.id}
+                        role="tab"
+                        aria-selected={active}
                         onClick={() => setActiveTab(tab.id as CenterTab)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 ${
                           active
                             ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/40"
-                            : "bg-slate-900/60 text-slate-400 hover:text-slate-200 border border-slate-800"
+                            : "bg-slate-900/60 text-slate-300 hover:text-white border border-slate-800"
                         }`}
                       >
-                        <Icon className="h-3.5 w-3.5" />
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                         {tab.label}
                       </button>
                     );
@@ -252,6 +503,7 @@ export function App() {
                   finding={activeFinding}
                   targetId={selectedTargetId}
                   customTargetPath={customTargetPath || undefined}
+                  patchedFiles={patchedFiles}
                   onSelectFindingById={(id) => setSelectedFindingId(id)}
                   onGoToFix={() => setActiveTab("remediation")}
                 />
@@ -267,8 +519,35 @@ export function App() {
                   targetId={selectedTargetId}
                   customTargetPath={customTargetPath || undefined}
                   envOverrides={envOverrides}
+                  fileOverrides={patchedFiles}
                   geminiKey={geminiKey}
                   geminiModel={geminiModel}
+                  savedProposal={proposalsByFindingId[activeFinding.id] ?? null}
+                  patchedFileContent={
+                    activeFinding.proof.reachable_path?.sink_file
+                      ? patchedFiles[
+                          activeFinding.proof.reachable_path.sink_file
+                        ]
+                      : undefined
+                  }
+                  isUnsavedFile={Boolean(
+                    activeFinding.proof.reachable_path?.sink_file &&
+                      patchedFiles[
+                        activeFinding.proof.reachable_path.sink_file
+                      ] !== undefined
+                  )}
+                  isSavedRecently={Boolean(
+                    activeFinding.proof.reachable_path?.sink_file &&
+                      savedFiles[activeFinding.proof.reachable_path.sink_file]
+                  )}
+                  nextReachableCve={nextReachableFinding?.contract.cve_id ?? null}
+                  onPatchVerified={handlePatchVerified}
+                  onSaveFile={handleSaveFile}
+                  onSelectNextReachable={
+                    nextReachableFinding
+                      ? () => setSelectedFindingId(nextReachableFinding.id)
+                      : undefined
+                  }
                 />
               )}
 
@@ -298,7 +577,9 @@ export function App() {
                 customTargetPath={customTargetPath || undefined}
                 selectedFinding={activeFinding}
                 envOverrides={envOverrides}
+                fileOverrides={patchedFiles}
                 geminiKey={geminiKey}
+                geminiEnvConfigured={geminiEnvConfigured}
                 geminiModel={geminiModel}
               />
             </div>
@@ -331,6 +612,8 @@ export function App() {
           setScan(res);
           setBaselineScan(res);
           setEnvOverrides({});
+          setProposalsByFindingId({});
+          setPatchedFiles({});
           setSelectedFindingId(res.findings[0]?.id ?? null);
           if (pathUsed) {
             setCustomTargetPath(pathUsed);
@@ -364,9 +647,10 @@ export function App() {
               </div>
               <button
                 onClick={() => setSettingsOpen(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close Gemini API settings"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">

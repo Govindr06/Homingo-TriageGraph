@@ -28,6 +28,8 @@ def analyze_js_ts_files(files: List[Path], repo_root: Path) -> List[PythonFileAn
         ["node", str(HELPER_SCRIPT)],
         input=json.dumps(payload),
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
         timeout=30,

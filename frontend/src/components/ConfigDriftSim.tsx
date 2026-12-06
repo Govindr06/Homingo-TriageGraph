@@ -89,6 +89,10 @@ export const ConfigDriftSim: React.FC<ConfigDriftSimProps> = ({
 
                   {isBool ? (
                     <button
+                      type="button"
+                      role="switch"
+                      aria-checked={val}
+                      aria-label={`Toggle ${key}`}
                       disabled={loading}
                       onClick={() => onToggleEnv(key, !val)}
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition cursor-pointer ${

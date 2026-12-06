@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
   Code2,
   Play,
+  Save,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -21,8 +22,17 @@ interface RemediationStudioProps {
   targetId: string;
   customTargetPath?: string;
   envOverrides: Record<string, boolean | string | number>;
+  fileOverrides?: Record<string, string>;
   geminiKey: string;
   geminiModel: string;
+  savedProposal?: PatchProposal | null;
+  patchedFileContent?: string;
+  isUnsavedFile?: boolean;
+  isSavedRecently?: boolean;
+  nextReachableCve?: string | null;
+  onPatchVerified?: (proposal: PatchProposal) => void;
+  onSaveFile?: (filePath: string, content: string) => Promise<void>;
+  onSelectNextReachable?: () => void;
 }
 
 export const RemediationStudio: React.FC<RemediationStudioProps> = ({
@@ -30,31 +40,71 @@ export const RemediationStudio: React.FC<RemediationStudioProps> = ({
   targetId,
   customTargetPath,
   envOverrides,
+  fileOverrides,
   geminiKey,
   geminiModel,
+  savedProposal = null,
+  patchedFileContent,
+  isUnsavedFile = false,
+  isSavedRecently = false,
+  nextReachableCve,
+  onPatchVerified,
+  onSaveFile,
+  onSelectNextReachable,
 }) => {
-  const [proposal, setProposal] = useState<PatchProposal | null>(null);
-  const [editorCode, setEditorCode] = useState<string>("");
+  const [proposal, setProposal] = useState<PatchProposal | null>(savedProposal);
+  const [editorCode, setEditorCode] = useState<string>(
+    savedProposal?.patched_code ?? patchedFileContent ?? ""
+  );
   const [loadingGen, setLoadingGen] = useState(false);
   const [loadingVerify, setLoadingVerify] = useState(false);
+  const [loadingSave, setLoadingSave] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const sinkFile = finding.proof.reachable_path?.sink_file || null;
+  const savedProposalRef = useRef(savedProposal);
+  savedProposalRef.current = savedProposal;
+  const patchedContentRef = useRef(patchedFileContent);
+  patchedContentRef.current = patchedFileContent;
+
+  const sinkFile =
+    finding.proof.reachable_path?.sink_file || savedProposal?.file_path || null;
 
   useEffect(() => {
-    setProposal(null);
+    const restoredProposal = savedProposalRef.current ?? null;
+    const restoredContent = patchedContentRef.current;
+    setProposal(restoredProposal);
     setError(null);
+    if (restoredProposal?.patched_code !== undefined) {
+      setEditorCode(restoredProposal.patched_code);
+      return;
+    }
+    if (restoredContent !== undefined) {
+      setEditorCode(restoredContent);
+      return;
+    }
     if (!sinkFile) {
       setEditorCode("");
       return;
     }
+    let cancelled = false;
     fetchSourceFile({
       targetId,
       targetPath: customTargetPath || undefined,
       filePath: sinkFile,
     })
-      .then((res) => setEditorCode(res.content))
-      .catch(() => setEditorCode(""));
+      .then((res) => {
+        if (!cancelled) {
+          setEditorCode(res.content);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEditorCode("");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [finding.id, sinkFile, targetId, customTargetPath]);
 
   const handleSynthesize = async () => {
@@ -66,12 +116,14 @@ export const RemediationStudio: React.FC<RemediationStudioProps> = ({
         targetId,
         targetPath: customTargetPath || undefined,
         envOverrides,
+        fileOverrides,
         useGemini: true,
         apiKey: geminiKey,
         model: geminiModel,
       });
       setProposal(res);
       setEditorCode(res.patched_code);
+      onPatchVerified?.(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to synthesize patch");
     } finally {
@@ -91,8 +143,10 @@ export const RemediationStudio: React.FC<RemediationStudioProps> = ({
         filePath: sinkFile,
         patchedCode: editorCode,
         envOverrides,
+        fileOverrides,
       });
       setProposal(res);
+      onPatchVerified?.(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to verify custom patch");
     } finally {
@@ -100,7 +154,20 @@ export const RemediationStudio: React.FC<RemediationStudioProps> = ({
     }
   };
 
-  if (!sinkFile) {
+  const handleSaveToDisk = async () => {
+    if (!sinkFile || !onSaveFile) return;
+    setLoadingSave(true);
+    setError(null);
+    try {
+      await onSaveFile(sinkFile, editorCode);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save file");
+    } finally {
+      setLoadingSave(false);
+    }
+  };
+
+  if (!sinkFile && !proposal) {
     return (
       <div className="bg-[#0a1020] border border-slate-800/80 rounded-2xl p-6 text-center">
         <ShieldCheck className="h-8 w-8 text-emerald-400 mx-auto mb-2" />
@@ -181,12 +248,23 @@ export const RemediationStudio: React.FC<RemediationStudioProps> = ({
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
                 {proposal.verified_mitigated ? (
-                  <span className="text-emerald-300 flex items-center gap-1.5">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Formally Verified Safe by Z3 ({proposal.after_proof.solve_time_ms}ms)
-                  </span>
+                  <>
+                    <span className="text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Formally Verified Safe by Z3 ({proposal.after_proof.solve_time_ms}ms)
+                    </span>
+                    {nextReachableCve && onSelectNextReachable && (
+                      <button
+                        onClick={onSelectNextReachable}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 transition cursor-pointer"
+                      >
+                        Next Reachable ({nextReachableCve})
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <span className="text-rose-300 flex items-center gap-1.5">
                     <ShieldAlert className="h-4 w-4" />
@@ -232,25 +310,49 @@ export const RemediationStudio: React.FC<RemediationStudioProps> = ({
       {/* Live Interactive Sandbox Editor */}
       <div className="bg-[#0a1020] border border-slate-800/80 rounded-2xl overflow-hidden">
         <div className="px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-slate-900/50">
-          <div className="flex items-center gap-2 text-xs font-mono text-slate-200">
-            <Code2 className="h-4 w-4 text-cyan-400" />
-            Interactive Patch Sandbox · {sinkFile}
+          <div className="flex items-center gap-2 text-xs font-mono text-slate-200 min-w-0">
+            <Code2 className="h-4 w-4 text-cyan-400 shrink-0" />
+            <span className="truncate">{sinkFile}</span>
+            {isUnsavedFile && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                Unsaved
+              </span>
+            )}
+            {!isUnsavedFile && isSavedRecently && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                Saved to disk
+              </span>
+            )}
           </div>
-          <button
-            onClick={handleVerifyManual}
-            disabled={loadingVerify || !editorCode}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 transition cursor-pointer disabled:opacity-50"
-          >
-            <Play className="h-3.5 w-3.5" />
-            {loadingVerify ? "Re-Parsing & Solving..." : "Re-Verify Edit with Z3"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleVerifyManual}
+              disabled={loadingVerify || loadingSave || !editorCode}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 transition cursor-pointer disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {loadingVerify ? "Solving..." : "Re-Verify Edit"}
+            </button>
+            {onSaveFile && (
+              <button
+                onClick={handleSaveToDisk}
+                disabled={loadingSave || loadingVerify || !editorCode}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition cursor-pointer disabled:opacity-50"
+                title="Write this file to workspace disk and re-scan"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {loadingSave ? "Saving..." : "Save Changes"}
+              </button>
+            )}
+          </div>
         </div>
         <textarea
           value={editorCode}
           onChange={(e) => setEditorCode(e.target.value)}
+          aria-label={`Patch sandbox editor for ${sinkFile}`}
           spellCheck={false}
           rows={11}
-          className="w-full p-3.5 bg-[#050811] text-slate-100 font-mono text-xs leading-5 focus:outline-none resize-y"
+          className="w-full p-3.5 bg-[#050811] text-slate-100 font-mono text-xs leading-5 resize-y"
         />
       </div>
     </div>

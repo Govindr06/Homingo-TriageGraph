@@ -368,7 +368,7 @@ def compile_advisory_to_contract(
                 "schema": _CompiledContractLLM.model_json_schema(),
             },
             store=False,
-            timeout=18.0,
+            timeout=25.0,
         )
         compiled = _CompiledContractLLM.model_validate_json(interaction.output_text or "{}")
         if not compiled.vulnerable_symbols:
@@ -456,7 +456,7 @@ def compile_advisories_batch(
                     "schema": _BatchCompiledContractsLLM.model_json_schema(),
                 },
                 store=False,
-                timeout=22.0,
+                timeout=35.0,
             )
             batch_out = _BatchCompiledContractsLLM.model_validate_json(interaction.output_text or '{"contracts": []}')
             by_cve = {c.cve_id.upper(): c for c in batch_out.contracts if c.cve_id}

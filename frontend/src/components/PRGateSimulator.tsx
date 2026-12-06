@@ -162,7 +162,7 @@ export const PRGateSimulator: React.FC<PRGateSimulatorProps> = ({
             value={editCode}
             onChange={(e) => setEditCode(e.target.value)}
             spellCheck={false}
-            className="w-full p-3 text-xs font-mono bg-[#050811] border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-cyan-500"
+            className="w-full p-3 text-xs font-mono bg-[#050811] border border-slate-700 rounded-xl text-slate-100 focus:border-cyan-500"
           />
         </div>
 

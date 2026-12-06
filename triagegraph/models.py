@@ -245,6 +245,7 @@ class SimulateEnvRequest(BaseModel):
     target_id: str = "finpay_core"
     target_path: Optional[str] = None
     env_overrides: Dict[str, Union[bool, str, int]] = Field(default_factory=dict)
+    file_overrides: Dict[str, str] = Field(default_factory=dict)
 
 
 class CopilotChatRequest(BaseModel):
@@ -255,6 +256,7 @@ class CopilotChatRequest(BaseModel):
     finding_id: Optional[str] = None
     question: str
     env_overrides: Dict[str, Union[bool, str, int]] = Field(default_factory=dict)
+    file_overrides: Dict[str, str] = Field(default_factory=dict)
     previous_interaction_id: Optional[str] = None
 
 

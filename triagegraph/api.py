@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from typing import Dict, Optional, Union
 
@@ -12,8 +13,9 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from triagegraph import load_dotenv_if_present
 from triagegraph.engine import scan_custom_snippet, scan_repository
 from triagegraph.exporters.markdown_report import export_markdown
 from triagegraph.exporters.openvex import export_openvex
@@ -32,6 +34,8 @@ from triagegraph.prover.patch_verifier import verify_patch_with_z3
 from triagegraph.prover.pr_gate import evaluate_pr_gate, get_pr_presets
 from triagegraph.remediation.copilot import ask_copilot, generate_and_verify_patch
 
+
+load_dotenv_if_present()
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 DEMO_REPOS_DIR = PACKAGE_ROOT / "demo_repos"
@@ -64,13 +68,69 @@ class VerifyCustomPatchRequest(BaseModel):
     file_path: str
     patched_code: str
     env_overrides: Dict[str, Union[bool, str, int]] = {}
+    file_overrides: Dict[str, str] = {}
 
 
 class GeneratePatchRequest(BaseModel):
     target_id: str = "finpay_core"
     target_path: Optional[str] = None
     env_overrides: Dict[str, Union[bool, str, int]] = {}
+    file_overrides: Dict[str, str] = {}
     use_gemini: bool = True
+
+
+class SaveFileRequest(BaseModel):
+    target_id: str = "finpay_core"
+    target_path: Optional[str] = None
+    file_path: str
+    content: str
+    env_overrides: Dict[str, Union[bool, str, int]] = {}
+    file_overrides: Dict[str, str] = {}
+    use_gemini: bool = False
+
+
+def _scan_with_optional_overrides(
+    repo_root: Path,
+    target_name: str,
+    env_overrides: Optional[Dict[str, Union[bool, str, int]]] = None,
+    file_overrides: Optional[Dict[str, str]] = None,
+    api_key: Optional[str] = None,
+    use_gemini: bool = False,
+    gemini_model: Optional[str] = None,
+) -> ScanResult:
+    if not file_overrides:
+        return scan_repository(
+            repo_path=repo_root,
+            target_name=target_name,
+            env_overrides=env_overrides,
+            api_key=api_key,
+            use_gemini=use_gemini,
+            gemini_model=gemini_model,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="triagegraph_overlay_") as tmp_dir:
+        tmp_repo = Path(tmp_dir) / "repo"
+        shutil.copytree(
+            repo_root,
+            tmp_repo,
+            ignore=shutil.ignore_patterns(".git", ".venv", "venv", "node_modules", "__pycache__", "dist"),
+        )
+        tmp_resolved = tmp_repo.resolve()
+        for rel_p, text in file_overrides.items():
+            dest = (tmp_repo / rel_p.lstrip("/\\")).resolve()
+            if dest.is_relative_to(tmp_resolved):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text, encoding="utf-8")
+
+        result = scan_repository(
+            repo_path=tmp_repo,
+            target_name=target_name,
+            env_overrides=env_overrides,
+            api_key=api_key,
+            use_gemini=use_gemini,
+            gemini_model=gemini_model,
+        )
+        return result.model_copy(update={"target_path": str(repo_root)})
 
 
 def _resolve_target_path(target_id: Optional[str], target_path: Optional[str]) -> tuple[str, Path, str]:
@@ -154,15 +214,49 @@ def run_scan(
 def simulate_env(
     req: SimulateEnvRequest,
     x_gemini_api_key: Optional[str] = Header(default=None),
+    x_gemini_model: Optional[str] = Header(default=None),
 ) -> ScanResult:
-    """Re-run Z3 reachability proofs instantaneously with modified production environment flags."""
+    """Re-run Z3 reachability proofs instantaneously with modified production environment flags or file edits."""
     key, path, name = _resolve_target_path(req.target_id, req.target_path)
-    result = scan_repository(
-        repo_path=path,
+    result = _scan_with_optional_overrides(
+        repo_root=path,
         target_name=name,
         env_overrides=req.env_overrides,
+        file_overrides=req.file_overrides,
         api_key=x_gemini_api_key,
-        use_gemini=False,  # Instant deterministic Z3 re-solve for interactive What-If toggles
+        use_gemini=False,  # Instant deterministic Z3 re-solve for interactive What-If / Re-Verify
+        gemini_model=x_gemini_model,
+    )
+    _LAST_SCANS[key] = result
+    return result
+
+
+@app.post("/api/files/save", response_model=ScanResult)
+def save_file_and_rescan(
+    req: SaveFileRequest,
+    x_gemini_api_key: Optional[str] = Header(default=None),
+    x_gemini_model: Optional[str] = Header(default=None),
+) -> ScanResult:
+    """Persist edited/patched file content to the target workspace and re-run AST + Z3 verification."""
+    key, path, name = _resolve_target_path(req.target_id, req.target_path)
+    root_resolved = path.resolve()
+    dest = (path / req.file_path.lstrip("/\\")).resolve()
+    if not dest.is_relative_to(root_resolved):
+        raise HTTPException(status_code=400, detail=f"Invalid file path outside workspace: {req.file_path}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(req.content, encoding="utf-8")
+
+    remaining_overrides = {
+        k: v for k, v in req.file_overrides.items() if k.lstrip("/\\") != req.file_path.lstrip("/\\")
+    }
+    result = _scan_with_optional_overrides(
+        repo_root=path,
+        target_name=name,
+        env_overrides=req.env_overrides,
+        file_overrides=remaining_overrides,
+        api_key=x_gemini_api_key,
+        use_gemini=req.use_gemini,
+        gemini_model=x_gemini_model,
     )
     _LAST_SCANS[key] = result
     return result
@@ -215,6 +309,7 @@ def synthesize_and_verify_patch(
         use_gemini=req.use_gemini,
         env_overrides=req.env_overrides,
         model=x_gemini_model,
+        file_overrides=req.file_overrides,
     )
 
 
@@ -239,6 +334,7 @@ def verify_user_patch(finding_id: str, req: VerifyCustomPatchRequest) -> PatchPr
         explanation="User-edited patch formally verified against AST call graph & Z3 constraints.",
         generator_mode="deterministic_synthesizer",
         env_overrides=req.env_overrides,
+        file_overrides=req.file_overrides,
     )
 
 
@@ -250,11 +346,12 @@ def copilot_chat(
 ) -> CopilotChatResponse:
     key, path, name = _resolve_target_path(req.target_id, req.target_path)
     scan = _LAST_SCANS.get(key)
-    if not scan or req.env_overrides:
-        scan = scan_repository(
-            repo_path=path,
+    if not scan or req.env_overrides or req.file_overrides:
+        scan = _scan_with_optional_overrides(
+            repo_root=path,
             target_name=name,
             env_overrides=req.env_overrides,
+            file_overrides=req.file_overrides,
             use_gemini=False,
         )
     return ask_copilot(

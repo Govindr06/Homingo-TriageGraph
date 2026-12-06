@@ -20,36 +20,50 @@ export const EliminationFunnel: React.FC<EliminationFunnelProps> = ({
   metrics,
   onFilterReachable,
 }) => {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const total = Math.max(1, metrics.total_cves);
   const afterCallGraph = metrics.total_cves - metrics.unreachable_count;
 
   const deadPct = Math.round((metrics.unreachable_count / total) * 100);
   const mitPct = Math.round((metrics.mitigated_count / total) * 100);
-  const reachPct = Math.max(4, Math.round((metrics.reachable_count / total) * 100));
+  const reachPct =
+    metrics.reachable_count > 0
+      ? Math.max(4, Math.round((metrics.reachable_count / total) * 100))
+      : 0;
 
   return (
-    <div className="mb-4 rounded-2xl border border-slate-800/90 bg-gradient-to-r from-[#0a1122] via-[#0b1326] to-[#0a1122] shadow-lg shadow-black/30 overflow-hidden">
-      <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
-            <Filter className="h-3 w-3" />
-            Legacy SCA vs. TriageGraph
+    <div className="mb-3 rounded-2xl border border-slate-800/90 bg-[#0a1122] shadow-md shadow-black/25 overflow-hidden">
+      <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-mono font-semibold px-2 py-0.5 rounded-md bg-slate-900 text-slate-200 border border-slate-800 tabular-nums">
+            {metrics.total_cves} CVEs
           </span>
-          <span className="text-xs text-slate-300">
-            Regular scanners raise{" "}
-            <strong className="text-rose-300 font-mono">
-              {metrics.total_cves} alerts
-            </strong>
-            . TriageGraph mathematically eliminates{" "}
-            <strong className="text-cyan-300 font-mono">
-              {metrics.noise_reduction_pct}%
-            </strong>{" "}
-            down to{" "}
-            <strong className="text-rose-400 font-mono">
-              {metrics.reachable_count} real exploits
-            </strong>
-            .
+          <span className="text-slate-600">→</span>
+          <span className="font-mono px-2 py-0.5 rounded-md bg-slate-900/70 text-slate-400 border border-slate-800/80 tabular-nums">
+            {metrics.unreachable_count} Unreachable
+          </span>
+          <span className="font-mono px-2 py-0.5 rounded-md bg-emerald-950/30 text-emerald-300 border border-emerald-500/30 tabular-nums">
+            {metrics.mitigated_count} Mitigated
+          </span>
+          <button
+            type="button"
+            onClick={onFilterReachable}
+            className={`font-mono font-semibold px-2.5 py-0.5 rounded-md border tabular-nums transition cursor-pointer ${
+              metrics.reachable_count > 0
+                ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/40"
+                : "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+            }`}
+            title="Focus reachable vulnerabilities"
+          >
+            {metrics.reachable_count} Reachable
+          </button>
+          <span className="hidden md:inline text-slate-500">·</span>
+          <span className="hidden md:inline font-mono text-cyan-300 tabular-nums">
+            {metrics.noise_reduction_pct}% noise eliminated
+          </span>
+          <span className="hidden lg:inline text-slate-500">·</span>
+          <span className="hidden lg:inline font-mono text-slate-400 tabular-nums">
+            {metrics.total_functions} fns / {metrics.total_entrypoints} routes · Z3 {metrics.z3_total_ms}ms
           </span>
         </div>
 
@@ -57,7 +71,8 @@ export const EliminationFunnel: React.FC<EliminationFunnelProps> = ({
           onClick={() => setExpanded((v) => !v)}
           className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-slate-200 cursor-pointer"
         >
-          {expanded ? "Hide Funnel" : "Show Funnel"}
+          <Filter className="h-3 w-3 text-cyan-400" />
+          {expanded ? "Hide Pipeline" : "Pipeline"}
           {expanded ? (
             <ChevronUp className="h-3.5 w-3.5" />
           ) : (

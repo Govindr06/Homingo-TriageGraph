@@ -6,7 +6,7 @@ import difflib
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Dict, Union
+from typing import Dict, Optional, Union
 
 from triagegraph.analyzer.callgraph import build_call_graph
 from triagegraph.analyzer.env_parser import load_repo_env_config
@@ -22,10 +22,14 @@ def verify_patch_with_z3(
     explanation: str,
     generator_mode: str = "deterministic_synthesizer",
     env_overrides: Dict[str, Union[bool, str, int]] | None = None,
+    file_overrides: Optional[Dict[str, str]] = None,
 ) -> PatchProposal:
     """Write patched_code into a clean temp copy of repo_root, rebuild AST/callgraph, and re-solve with Z3."""
     target_file = repo_root / rel_file_path
-    original_code = target_file.read_text(encoding="utf-8", errors="replace") if target_file.is_file() else ""
+    if file_overrides and rel_file_path in file_overrides:
+        original_code = file_overrides[rel_file_path]
+    else:
+        original_code = target_file.read_text(encoding="utf-8", errors="replace") if target_file.is_file() else ""
 
     diff_lines = list(
         difflib.unified_diff(
@@ -45,6 +49,14 @@ def verify_patch_with_z3(
             tmp_repo,
             ignore=shutil.ignore_patterns(".git", ".venv", "venv", "node_modules", "__pycache__", "dist"),
         )
+        if file_overrides:
+            tmp_root_resolved = tmp_repo.resolve()
+            for ov_rel, ov_content in file_overrides.items():
+                ov_dest = (tmp_repo / ov_rel.lstrip("/\\")).resolve()
+                if ov_dest.is_relative_to(tmp_root_resolved):
+                    ov_dest.parent.mkdir(parents=True, exist_ok=True)
+                    ov_dest.write_text(ov_content, encoding="utf-8")
+
         patched_target = tmp_repo / rel_file_path
         patched_target.parent.mkdir(parents=True, exist_ok=True)
         patched_target.write_text(patched_code, encoding="utf-8")

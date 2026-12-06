@@ -10,6 +10,7 @@ from typing import Dict, List, Union
 
 import uvicorn
 
+from triagegraph import load_dotenv_if_present
 from triagegraph.analyzer.env_parser import parse_scalar
 from triagegraph.engine import scan_repository
 from triagegraph.exporters.markdown_report import export_markdown
@@ -49,6 +50,7 @@ def _print_console_table(scan_result) -> None:
 
 
 def main(argv: List[str] | None = None) -> int:
+    load_dotenv_if_present()
     parser = argparse.ArgumentParser(
         prog="triagegraph",
         description="Neuro-Symbolic CVE Reachability & Z3 Formal Proof Engine",

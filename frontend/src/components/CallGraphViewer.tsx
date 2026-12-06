@@ -17,6 +17,7 @@ interface CallGraphViewerProps {
   finding: Finding;
   targetId: string;
   customTargetPath?: string;
+  patchedFiles?: Record<string, string>;
   onSelectFindingById: (id: string) => void;
   onGoToFix?: () => void;
 }
@@ -32,6 +33,7 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
   finding,
   targetId,
   customTargetPath,
+  patchedFiles,
   onSelectFindingById,
   onGoToFix,
 }) => {
@@ -136,7 +138,9 @@ export const CallGraphViewer: React.FC<CallGraphViewerProps> = ({
     return { nodeSet, edgePairSet };
   }, [finding.contract.cve_id, activePath]);
 
-  const currentSource = activeFile ? sourceCache[`${scan.scan_id}:${activeFile}`] : null;
+  const currentSource = activeFile
+    ? patchedFiles?.[activeFile] ?? sourceCache[`${scan.scan_id}:${activeFile}`]
+    : null;
 
   return (
     <div className="space-y-4">
